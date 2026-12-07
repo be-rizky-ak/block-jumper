@@ -295,6 +295,17 @@ CMAKE_CONFIG_ARGS=(
 
 if [[ -n "${SDK_PATH}" ]]; then
     CMAKE_CONFIG_ARGS+=("-DCMAKE_PREFIX_PATH=${SDK_PATH}")
+    for cooker_cand in \
+        "${SDK_PATH}/Linux/bin/aion-cooker" \
+        "${SDK_PATH}/Windows/bin/aion-cooker.exe" \
+        "${SDK_PATH}/../Linux/bin/aion-cooker" \
+        "${SDK_PATH}/bin/aion-cooker"; do
+        if [[ -x "${cooker_cand}" || -f "${cooker_cand}" ]]; then
+            echo "--> Using Asset Cooker: ${cooker_cand}"
+            CMAKE_CONFIG_ARGS+=("-DAION_COOKER_EXECUTABLE=${cooker_cand}")
+            break
+        fi
+    done
 fi
 
 if [[ "${CONFIG}" == "Release" || "${CONFIG}" == "RelWithDebInfo" || "${CONFIG}" == "MinSizeRel" ]]; then

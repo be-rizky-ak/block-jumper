@@ -242,13 +242,22 @@ namespace BlockJumper
             stripped = stripped.substr(7);
         }
 
-        // Primary: resolved against s_AssetDirectory
+        // Primary: resolved against s_AssetDirectory (including cooked .aionpkg sibling in Production builds)
         try
         {
             std::filesystem::path primary = std::filesystem::path(s_AssetDirectory) / stripped;
             if (std::filesystem::exists(primary))
             {
                 return Aion::FileSystem::NormalizePath(primary.string());
+            }
+            if (primary.extension() == ".glb" || primary.extension() == ".gltf")
+            {
+                std::filesystem::path cookedPkg = primary;
+                cookedPkg.replace_extension(".aionpkg");
+                if (std::filesystem::exists(cookedPkg))
+                {
+                    return Aion::FileSystem::NormalizePath(primary.string());
+                }
             }
         }
         catch (...)
@@ -262,6 +271,15 @@ namespace BlockJumper
             if (std::filesystem::exists(exeRel))
             {
                 return Aion::FileSystem::NormalizePath(exeRel.string());
+            }
+            if (exeRel.extension() == ".glb" || exeRel.extension() == ".gltf")
+            {
+                std::filesystem::path cookedPkg = exeRel;
+                cookedPkg.replace_extension(".aionpkg");
+                if (std::filesystem::exists(cookedPkg))
+                {
+                    return Aion::FileSystem::NormalizePath(exeRel.string());
+                }
             }
         }
         catch (...)
@@ -288,7 +306,17 @@ namespace BlockJumper
         }
         try
         {
-            return std::filesystem::exists(resolved);
+            if (std::filesystem::exists(resolved))
+            {
+                return true;
+            }
+            std::filesystem::path p(resolved);
+            if (p.extension() == ".glb" || p.extension() == ".gltf")
+            {
+                p.replace_extension(".aionpkg");
+                return std::filesystem::exists(p);
+            }
+            return false;
         }
         catch (...)
         {

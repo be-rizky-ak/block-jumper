@@ -77,6 +77,7 @@ namespace BlockJumper
         float HazardActiveTime = 1.0f;
         float HazardTimer = 0.0f;
         bool HazardIsActive = true;
+        const char* VisualModelName = "";
 
         float GetTopSurfaceY() const { return Position.y + Dimensions.y * 0.5f; }
         Aion::Vector3 GetMin() const { return Position - Dimensions * 0.5f; }
@@ -162,20 +163,40 @@ namespace BlockJumper
      */
     struct RenderingConfig
     {
-        // Directional sunlight vector (normalized)
+        // Grassland (Stages 1-3) directional sunlight & ambient illumination
         Aion::Vector3 LightDirection{0.55f, 0.80f, 0.25f};
-
-        // Directional light color and intensity
         Aion::Vector3 LightColor{2.2f, 2.15f, 2.05f};
-
-        // Ambient sky illumination color
         Aion::Vector3 AmbientColor{0.28f, 0.29f, 0.34f};
+
+        // Snow / Alpine Morning (Stages 4-10) synchronized lighting targets
+        // Preserves 3-tone isometric face contrast invariants (dotTop > 0.70, dotX > 0.40, 0.15 < dotZ < dotX)
+        Aion::Vector3 SnowLightDirection{0.52f, 0.78f, 0.30f};
+        Aion::Vector3 SnowLightColor{2.10f, 2.22f, 2.38f};
+        Aion::Vector3 SnowAmbientColor{0.31f, 0.35f, 0.43f};
+
+        // Smooth crossfade duration (seconds) between Grassland and Snow skybox & lighting
+        float SkyboxTransitionDuration = 1.80f;
 
         // Shadow mapping configuration
         bool ShadowsEnabled = true;
         float ShadowBiasMax = 0.0025f;
         float ShadowBiasMin = 0.0005f;
         int ShadowMapResolution = 2048;
+
+        // AionSDK 2.0.1 HDR Post-Processing configuration
+        // SSAO is intentionally disabled: stylized flat-shaded Kenney blocks rely on crisp 3-tone
+        // face contrast without muddy step-edge contact darkening, and omitting SSAO avoids extra
+        // depth/normal blur passes on WebGL2 and integrated GPUs.
+        bool EnablePostProcessing = true;
+        bool PreferHDR = true;
+        float Exposure = 0.98f;
+        bool EnableBloom = true;
+        float BloomThreshold = 1.25f;
+        float BloomSoftKnee = 0.45f;
+        float BloomIntensity = 0.06f;
+        float BloomFilterRadius = 0.85f;
+        uint32_t BloomMaxMipLevels = 5;
+        bool EnableSSAO = false;
 
         // Skybox asset paths
         const char* GrassSkyboxPath = "assets/textures/kenney_skyboxes/skyboxes/skybox-day.png";

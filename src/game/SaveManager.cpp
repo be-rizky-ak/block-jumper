@@ -1,20 +1,74 @@
 #include "SaveManager.h"
 
+#include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <iostream>
 #include <nlohmann/json.hpp>
 
+#include "Aion/Core/FileSystem.h"
+
 namespace BlockJumper
 {
+    namespace
+    {
+        constexpr const char* kSaveAppName = "BlockJumper";
+        constexpr const char* kDefaultSaveFileName = "block_jumper_save.json";
+
+        std::string ResolveSaveFilePath(const std::string& requestedPath)
+        {
+            if (requestedPath.empty())
+            {
+                const std::string saveDir = Aion::FileSystem::GetSaveDirectory(kSaveAppName);
+                return Aion::FileSystem::NormalizePath(saveDir + "/" + kDefaultSaveFileName);
+            }
+
+            // Bare filename without directory separator or URI scheme resolves inside the
+            // platform persistent save directory (e.g. %APPDATA%/BlockJumper, ~/.local/share/BlockJumper, /save/BlockJumper).
+            const bool isBareFileName =
+                requestedPath.find('/') == std::string::npos &&
+                requestedPath.find('\\') == std::string::npos &&
+                requestedPath.find(':') == std::string::npos;
+            if (isBareFileName)
+            {
+                const std::string saveDir = Aion::FileSystem::GetSaveDirectory(kSaveAppName);
+                return Aion::FileSystem::NormalizePath(saveDir + "/" + requestedPath);
+            }
+
+            if (requestedPath.rfind("save://", 0) == 0 || requestedPath.rfind("assets://", 0) == 0)
+            {
+                return Aion::FileSystem::ResolvePath(requestedPath);
+            }
+
+            return Aion::FileSystem::NormalizePath(requestedPath);
+        }
+
+        bool ReadRawSaveContent(const std::string& filepath, std::string& outContent)
+        {
+            outContent.clear();
+
+            if (filepath.empty() || !Aion::FileSystem::Exists(filepath) || !Aion::FileSystem::IsFile(filepath))
+            {
+                return false;
+            }
+
+            outContent = Aion::FileSystem::ReadFileToString(filepath);
+            return true;
+        }
+    } // namespace
+
+    std::string SaveManager::ResolveDefaultSavePath()
+    {
+        return ResolveSaveFilePath(kDefaultSaveFileName);
+    }
+
     SaveManager::SaveManager()
-        : m_filepath("block_jumper_save.json")
+        : m_filepath(ResolveDefaultSavePath())
     {
         Load();
     }
 
     SaveManager::SaveManager(std::string filepath)
-        : m_filepath(std::move(filepath))
+        : m_filepath(ResolveSaveFilePath(filepath))
     {
         Load();
     }
@@ -28,8 +82,8 @@ namespace BlockJumper
         m_sfxVolume = 0.8f;
         m_checkpointLevel = 1;
 
-        std::ifstream file(m_filepath);
-        if (!file.is_open())
+        std::string rawContent;
+        if (!ReadRawSaveContent(m_filepath, rawContent))
         {
             // Missing file is an expected initial condition: start fresh with defaults
             return false;
@@ -37,8 +91,7 @@ namespace BlockJumper
 
         try
         {
-            nlohmann::json j;
-            file >> j;
+            nlohmann::json j = nlohmann::json::parse(rawContent);
 
             bool validDistance = false;
             if (j.contains("best_distance") && j["best_distance"].is_number())
@@ -116,14 +169,18 @@ namespace BlockJumper
         try
         {
             nlohmann::json j = nlohmann::json::object();
-            // Preserve existing unrelated fields if file already exists
+            // Preserve existing unrelated fields if save already exists
             {
-                std::ifstream existingFile(m_filepath);
-                if (existingFile.is_open())
+                std::string existingRaw;
+                if (ReadRawSaveContent(m_filepath, existingRaw))
                 {
                     try
                     {
-                        existingFile >> j;
+                        nlohmann::json parsed = nlohmann::json::parse(existingRaw);
+                        if (parsed.is_object())
+                        {
+                            j = std::move(parsed);
+                        }
                     }
                     catch (...)
                     {
@@ -138,15 +195,16 @@ namespace BlockJumper
             j["sfx_volume"] = m_sfxVolume;
             j["checkpoint_level"] = m_checkpointLevel;
 
-            std::ofstream file(m_filepath, std::ios::trunc);
-            if (!file.is_open())
+            const std::string serialized = j.dump(4) + "\n";
+
+            if (!Aion::FileSystem::WriteFileFromString(m_filepath, serialized))
             {
-                std::cerr << "[SaveManager] Warning: Unable to open save file for writing: "
+                std::cerr << "[SaveManager] Warning: Unable to persist save file via Aion::FileSystem: "
                           << m_filepath << std::endl;
                 return false;
             }
 
-            file << j.dump(4) << std::endl;
+            Aion::FileSystem::FlushPersistentStorage();
             return true;
         }
         catch (const std::exception& e)

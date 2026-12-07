@@ -21,12 +21,19 @@ namespace BlockJumper
         const GameConfig& config,
         std::shared_ptr<Aion::Mesh> sharedCubeMesh)
     {
+        ClearInstancedDecorations(true);
+        for (const auto& seg : m_activeSegments)
+        {
+            RecycleSegment(seg);
+        }
+
         m_scene = scene;
         m_config = config;
         m_cubeMesh = std::move(sharedCubeMesh);
 
         m_activeSegments.clear();
         m_activePlatforms.clear();
+        m_activeSegmentDecorRefs = nullptr;
         m_currentSegmentIndex = 0;
         m_forwardProgress = 0.0f;
         m_segmentLengths.clear();
@@ -37,6 +44,7 @@ namespace BlockJumper
         m_recentPatternsHistory.clear();
         m_lastSelectedModelName.clear();
         m_lastReportedDifficulty = m_config.Difficulty.InitialDifficulty;
+        m_rng = std::mt19937{m_randomSeed};
 
         InitializePatterns();
         LoadPlatformModels();
@@ -53,8 +61,23 @@ namespace BlockJumper
 
         std::cout << "[LevelManager] Initialized with " << m_activeSegments.size()
                   << " active segments (" << m_activePlatforms.size()
-                  << " platforms total, " << m_patterns.size() << " segment patterns across "
+                  << " platforms total, " << GetActiveInstancedDecorationCount()
+                  << " instanced decoration primitives across " << GetActiveInstancedBatchCount()
+                  << " InstancedMesh batches, " << m_patterns.size() << " segment patterns across "
                   << m_config.Difficulty.MaxDifficulty << " difficulty stages)." << std::endl;
+    }
+
+    void LevelManager::Shutdown()
+    {
+        for (const auto& seg : m_activeSegments)
+        {
+            RecycleSegment(seg);
+        }
+        ClearInstancedDecorations(true);
+        m_activeSegments.clear();
+        m_activePlatforms.clear();
+        m_activeSegmentDecorRefs = nullptr;
+        m_scene = nullptr;
     }
 
     void LevelManager::Reset()
@@ -63,6 +86,7 @@ namespace BlockJumper
         {
             RecycleSegment(seg);
         }
+        ClearInstancedDecorations(false);
         m_activeSegments.clear();
         m_activePlatforms.clear();
         m_currentSegmentIndex = 0;
@@ -75,7 +99,7 @@ namespace BlockJumper
         m_recentPatternsHistory.clear();
         m_lastSelectedModelName.clear();
         m_lastReportedDifficulty = m_config.Difficulty.InitialDifficulty;
-        m_rng = std::mt19937{1337};
+        m_rng = std::mt19937{m_randomSeed};
 
         SpawnStartingPlatform();
         for (int i = 0; i < m_config.Endless.UpcomingSegmentsAhead; ++i)
@@ -104,6 +128,7 @@ namespace BlockJumper
         {
             RecycleSegment(seg);
         }
+        ClearInstancedDecorations(false);
         m_activeSegments.clear();
         m_activePlatforms.clear();
         m_currentSegmentIndex = 0;
@@ -116,7 +141,7 @@ namespace BlockJumper
         m_recentPatternsHistory.clear();
         m_lastSelectedModelName.clear();
         m_lastReportedDifficulty = m_config.Difficulty.InitialDifficulty;
-        m_rng = std::mt19937{1337};
+        m_rng = std::mt19937{m_randomSeed};
 
         int segmentsPerLevel = std::max(1, m_config.Difficulty.SegmentsPerDifficultyLevel);
         int firstSegOfLevel = (targetStage - m_config.Difficulty.InitialDifficulty) * segmentsPerLevel;
@@ -201,12 +226,24 @@ namespace BlockJumper
                   << outSpawnPos.x << ", " << outSpawnPos.y << ", " << outSpawnPos.z << ")" << std::endl;
     }
 
-    int LevelManager::CalculateCurrentDifficulty() const
+    void LevelManager::SetRandomSeed(uint32_t seed)
+    {
+        m_randomSeed = seed;
+        m_rng.seed(seed);
+    }
+
+    int LevelManager::CalculateDifficultyForSegment(int segmentIndex) const
     {
         int baseDiff = m_config.Difficulty.InitialDifficulty;
         int segmentsPerLevel = std::max(1, m_config.Difficulty.SegmentsPerDifficultyLevel);
-        int calculated = baseDiff + (m_currentSegmentIndex / segmentsPerLevel);
+        int clampedIndex = std::max(0, segmentIndex);
+        int calculated = baseDiff + (clampedIndex / segmentsPerLevel);
         return std::clamp(calculated, 1, m_config.Difficulty.MaxDifficulty);
+    }
+
+    int LevelManager::CalculateCurrentDifficulty() const
+    {
+        return CalculateDifficultyForSegment(m_currentSegmentIndex);
     }
 
     int LevelManager::GetCurrentDifficulty() const
@@ -2071,7 +2108,7 @@ namespace BlockJumper
                              const std::string& path,
                              float bw, float bd, float bh,
                              bool canRotate,
-                             const std::string& name)
+                             const char* name)
         {
             auto model = Aion::AssetManager::LoadModel(ResolveAssetPath(path));
             if (model)
@@ -2094,17 +2131,16 @@ namespace BlockJumper
         addVariant(m_grassLargeVariants, "assets/models/kenney_platformer-kit/models/block-grass-low-large.glb", 2.0f, 2.0f, 0.5f, false, "block-grass-low-large");
         addVariant(m_grassLargeVariants, "assets/models/kenney_platformer-kit/models/block-grass-overhang-low-large.glb", 2.0f, 2.0f, 0.5f, false, "block-grass-overhang-low-large");
 
-        // 2. Grass Standard variants (2.0m - 3.0m)
+        // 2. Grass Standard variants (2.0m - 3.0m, strictly full-rectangular-top blocks)
+        // Diagonal cut-out wedge models (block-*-corner, block-*-corner-low, block-*-corner-overhang-low)
+        // are intentionally excluded because their missing +X/+Z quadrant leaves corner decorations floating.
         m_grassStandardVariants.clear();
         addVariant(m_grassStandardVariants, "assets/models/kenney_platformer-kit/models/block-grass.glb", 1.0f, 1.0f, 1.0f, false, "block-grass");
         addVariant(m_grassStandardVariants, "assets/models/kenney_platformer-kit/models/block-grass-overhang-edge.glb", 1.0f, 1.0f, 1.0f, true, "block-grass-overhang-edge");
         addVariant(m_grassStandardVariants, "assets/models/kenney_platformer-kit/models/block-grass-overhang-corner.glb", 1.0f, 1.0f, 1.0f, true, "block-grass-overhang-corner");
         addVariant(m_grassStandardVariants, "assets/models/kenney_platformer-kit/models/block-grass-edge.glb", 1.0f, 1.0f, 1.0f, true, "block-grass-edge");
-        addVariant(m_grassStandardVariants, "assets/models/kenney_platformer-kit/models/block-grass-corner.glb", 1.0f, 1.0f, 1.0f, true, "block-grass-corner");
         addVariant(m_grassStandardVariants, "assets/models/kenney_platformer-kit/models/block-grass-low.glb", 1.0f, 1.0f, 0.5f, false, "block-grass-low");
         addVariant(m_grassStandardVariants, "assets/models/kenney_platformer-kit/models/block-grass-overhang-low.glb", 1.0f, 1.0f, 0.5f, false, "block-grass-overhang-low");
-        addVariant(m_grassStandardVariants, "assets/models/kenney_platformer-kit/models/block-grass-corner-low.glb", 1.0f, 1.0f, 0.5f, true, "block-grass-corner-low");
-        addVariant(m_grassStandardVariants, "assets/models/kenney_platformer-kit/models/block-grass-corner-overhang-low.glb", 1.0f, 1.0f, 0.5f, true, "block-grass-corner-overhang-low");
 
         // 3. Grass Narrow variants (< 2.0m)
         m_grassNarrowVariants.clear();
@@ -2120,17 +2156,14 @@ namespace BlockJumper
         addVariant(m_snowLargeVariants, "assets/models/kenney_platformer-kit/models/block-snow-low-large.glb", 2.0f, 2.0f, 0.5f, false, "block-snow-low-large");
         addVariant(m_snowLargeVariants, "assets/models/kenney_platformer-kit/models/block-snow-overhang-low-large.glb", 2.0f, 2.0f, 0.5f, false, "block-snow-overhang-low-large");
 
-        // 5. Snow Standard variants (2.0m - 3.0m)
+        // 5. Snow Standard variants (2.0m - 3.0m, strictly full-rectangular-top blocks)
         m_snowStandardVariants.clear();
         addVariant(m_snowStandardVariants, "assets/models/kenney_platformer-kit/models/block-snow.glb", 1.0f, 1.0f, 1.0f, false, "block-snow");
         addVariant(m_snowStandardVariants, "assets/models/kenney_platformer-kit/models/block-snow-overhang-edge.glb", 1.0f, 1.0f, 1.0f, true, "block-snow-overhang-edge");
         addVariant(m_snowStandardVariants, "assets/models/kenney_platformer-kit/models/block-snow-overhang-corner.glb", 1.0f, 1.0f, 1.0f, true, "block-snow-overhang-corner");
         addVariant(m_snowStandardVariants, "assets/models/kenney_platformer-kit/models/block-snow-edge.glb", 1.0f, 1.0f, 1.0f, true, "block-snow-edge");
-        addVariant(m_snowStandardVariants, "assets/models/kenney_platformer-kit/models/block-snow-corner.glb", 1.0f, 1.0f, 1.0f, true, "block-snow-corner");
         addVariant(m_snowStandardVariants, "assets/models/kenney_platformer-kit/models/block-snow-low.glb", 1.0f, 1.0f, 0.5f, false, "block-snow-low");
         addVariant(m_snowStandardVariants, "assets/models/kenney_platformer-kit/models/block-snow-overhang-low.glb", 1.0f, 1.0f, 0.5f, false, "block-snow-overhang-low");
-        addVariant(m_snowStandardVariants, "assets/models/kenney_platformer-kit/models/block-snow-corner-low.glb", 1.0f, 1.0f, 0.5f, true, "block-snow-corner-low");
-        addVariant(m_snowStandardVariants, "assets/models/kenney_platformer-kit/models/block-snow-corner-overhang-low.glb", 1.0f, 1.0f, 0.5f, true, "block-snow-corner-overhang-low");
 
         // 6. Snow Narrow variants (< 2.0m)
         m_snowNarrowVariants.clear();
@@ -2225,6 +2258,105 @@ namespace BlockJumper
         std::cout << "[LevelManager] Pre-loaded environment and platform decoration models successfully (materials tuned for contrast)." << std::endl;
     }
 
+    size_t LevelManager::GetOrCreateDecorBatch(
+        const std::shared_ptr<Aion::Mesh>& mesh,
+        const std::shared_ptr<Aion::Material>& material)
+    {
+        for (size_t i = 0; i < m_decorBatches.size(); ++i)
+        {
+            if (m_decorBatches[i].MeshKey == mesh.get() &&
+                m_decorBatches[i].MaterialKey == material.get())
+            {
+                return i;
+            }
+        }
+
+        size_t batchIndex = m_decorBatches.size();
+        auto batchObj = std::make_shared<Aion::InstancedMesh>(mesh, material, 64);
+        batchObj->SetName("InstancedDecorBatch_" + std::to_string(batchIndex));
+        batchObj->SetCastShadows(true);
+        batchObj->SetReceiveShadows(true);
+        batchObj->SetRenderMode(Aion::InstancingRenderMode::CPUDirect);
+        batchObj->SetGPUCullingEnabled(true);
+        batchObj->SetHierarchicalBatchingEnabled(true);
+
+        if (m_scene)
+        {
+            m_scene->Add(batchObj);
+        }
+
+        m_decorBatches.push_back(DecorInstancedBatch{
+            .MeshKey = mesh.get(),
+            .MaterialKey = material.get(),
+            .BatchObject = std::move(batchObj)
+        });
+        return batchIndex;
+    }
+
+    void LevelManager::AppendModelNodeInstances(
+        const std::shared_ptr<Aion::ModelNode>& node,
+        const Aion::Matrix4& parentWorldMatrix,
+        std::vector<DecorInstanceRef>& outRefs)
+    {
+        if (!node)
+        {
+            return;
+        }
+
+        Aion::Matrix4 nodeLocal = Aion::Matrix4::Translate(node->Translation) *
+                                  Aion::Matrix4::Rotate(node->Rotation) *
+                                  Aion::Matrix4::Scale(node->Scale);
+        Aion::Matrix4 nodeWorld = parentWorldMatrix * nodeLocal;
+
+        for (const auto& primitive : node->Primitives)
+        {
+            if (!primitive.MeshPtr)
+            {
+                continue;
+            }
+
+            size_t batchIndex = GetOrCreateDecorBatch(primitive.MeshPtr, primitive.MaterialPtr);
+            auto& batch = m_decorBatches[batchIndex].BatchObject;
+            if (!batch)
+            {
+                continue;
+            }
+
+            Aion::InstanceData instData{};
+            Aion::InstanceHandle handle = batch->AddInstance(instData);
+            batch->SetInstanceTransform(handle, nodeWorld);
+            outRefs.push_back(DecorInstanceRef{
+                .BatchIndex = batchIndex,
+                .Handle = handle
+            });
+        }
+
+        for (const auto& child : node->Children)
+        {
+            AppendModelNodeInstances(child, nodeWorld, outRefs);
+        }
+    }
+
+    void LevelManager::ClearInstancedDecorations(bool detachFromScene)
+    {
+        for (auto& batch : m_decorBatches)
+        {
+            if (!batch.BatchObject)
+            {
+                continue;
+            }
+            batch.BatchObject->ClearInstances();
+            if (detachFromScene && m_scene)
+            {
+                m_scene->RemoveRoot(batch.BatchObject);
+            }
+        }
+        if (detachFromScene)
+        {
+            m_decorBatches.clear();
+        }
+    }
+
     std::shared_ptr<Aion::Object3D> LevelManager::CreateDecorObject(
         const std::shared_ptr<Aion::Model>& model,
         const Aion::Vector3& position,
@@ -2232,30 +2364,32 @@ namespace BlockJumper
         float rotYDegrees,
         const std::string& name)
     {
-        if (!model)
+        if (!model || model->GetRootNodes().empty())
         {
             return nullptr;
         }
 
-        auto obj = Aion::ModelImporter::CreateModelObject(model);
-        if (!obj)
-        {
-            return nullptr;
-        }
-
-        obj->SetName(name);
-        obj->Transform.Position = position;
+        // Lightweight spatial marker (not added to Scene, zero MeshRenderer draw calls)
+        // preserving exact transform and naming metadata for segment telemetry/spatial validation.
+        auto marker = std::make_shared<Aion::Object3D>(name);
+        marker->Transform.Position = position;
         if (std::abs(rotYDegrees) > 0.001f)
         {
-            obj->Transform.Rotation = Aion::Quaternion::FromEuler(0.0f, Aion::Math::Radians(rotYDegrees), 0.0f);
+            marker->Transform.Rotation = Aion::Quaternion::FromEuler(0.0f, Aion::Math::Radians(rotYDegrees), 0.0f);
         }
-        obj->Transform.Scale = Aion::Vector3(scale);
+        marker->Transform.Scale = Aion::Vector3(scale);
 
-        if (m_scene)
+        if (m_activeSegmentDecorRefs)
         {
-            m_scene->Add(obj);
+            Aion::Matrix4 rootWorld = Aion::Matrix4::Translate(marker->Transform.Position) *
+                                      Aion::Matrix4::Rotate(marker->Transform.Rotation) *
+                                      Aion::Matrix4::Scale(marker->Transform.Scale);
+            for (const auto& rootNode : model->GetRootNodes())
+            {
+                AppendModelNodeInstances(rootNode, rootWorld, *m_activeSegmentDecorRefs);
+            }
         }
-        return obj;
+        return marker;
     }
 
     PlatformModelVariant LevelManager::SelectPlatformModelVariant(
@@ -2330,11 +2464,12 @@ namespace BlockJumper
     }
 
     std::shared_ptr<Aion::Object3D> LevelManager::CreatePlatformObject(
-        const PlatformBox& plat,
+        PlatformBox& plat,
         int difficulty,
         const std::string& objName)
     {
         std::shared_ptr<Aion::Model> selectedModel = nullptr;
+        const char* selectedModelName = "PrimitiveCube";
         float baseWidth = 1.0f;
         float baseDepth = 1.0f;
         float baseHeight = 1.0f;
@@ -2346,6 +2481,7 @@ namespace BlockJumper
             if ((plat.IsMoving || plat.IsPeriodicHazard) && m_sawModel && maxDim <= 1.4f)
             {
                 selectedModel = m_sawModel;
+                selectedModelName = "saw";
                 baseWidth = 1.0f;
                 baseDepth = 1.0f;
                 baseHeight = 1.0f;
@@ -2353,6 +2489,7 @@ namespace BlockJumper
             else if (maxDim >= 1.8f && m_spikeObstacleWideModel)
             {
                 selectedModel = m_spikeObstacleWideModel;
+                selectedModelName = "spike-block-wide";
                 baseHeight = 0.9f;
                 if (plat.Dimensions.x < plat.Dimensions.z)
                 {
@@ -2370,6 +2507,7 @@ namespace BlockJumper
             else if (m_spikeObstacleModel)
             {
                 selectedModel = m_spikeObstacleModel;
+                selectedModelName = "spike-block";
                 baseWidth = 0.9f;
                 baseDepth = 0.9f;
                 baseHeight = 0.9f;
@@ -2381,6 +2519,7 @@ namespace BlockJumper
             if (plat.Name && std::strcmp(plat.Name, "StartPlatform") == 0 && m_grassLargeModel)
             {
                 selectedModel = m_grassLargeModel;
+                selectedModelName = "block-grass-large";
                 baseWidth = 2.0f;
                 baseDepth = 2.0f;
                 baseHeight = 1.0f;
@@ -2391,6 +2530,7 @@ namespace BlockJumper
                 if (minDim >= 2.0f && m_movingLargeModel)
                 {
                     selectedModel = m_movingLargeModel;
+                    selectedModelName = "block-moving-large";
                     baseWidth = 2.0f;
                     baseDepth = 2.0f;
                     baseHeight = 1.0f;
@@ -2398,6 +2538,7 @@ namespace BlockJumper
                 else if (m_movingPlatformModel)
                 {
                     selectedModel = m_movingPlatformModel;
+                    selectedModelName = "block-moving";
                     baseWidth = 1.0f;
                     baseDepth = 1.0f;
                     baseHeight = 1.0f;
@@ -2406,6 +2547,7 @@ namespace BlockJumper
                 {
                     auto variant = SelectPlatformModelVariant(plat, difficulty);
                     selectedModel = variant.Model;
+                    selectedModelName = variant.Name;
                     baseWidth = variant.BaseWidth;
                     baseDepth = variant.BaseDepth;
                     baseHeight = variant.BaseHeight;
@@ -2415,6 +2557,7 @@ namespace BlockJumper
             {
                 auto variant = SelectPlatformModelVariant(plat, difficulty);
                 selectedModel = variant.Model;
+                selectedModelName = variant.Name;
                 baseWidth = variant.BaseWidth;
                 baseDepth = variant.BaseDepth;
                 baseHeight = variant.BaseHeight;
@@ -2437,6 +2580,7 @@ namespace BlockJumper
             auto platObj = Aion::ModelImporter::CreateModelObject(selectedModel);
             if (platObj)
             {
+                plat.VisualModelName = selectedModelName;
                 platObj->SetName(objName);
                 // Kenney models: pivot at base (Y=0), top surface at Y=baseHeight.
                 // Align base to (plat.Position.y - 0.5f * plat.Dimensions.y) so that
@@ -2456,6 +2600,7 @@ namespace BlockJumper
         }
 
         // Safe fallback to primitive cube mesh if model loading failed
+        plat.VisualModelName = "PrimitiveCube";
         auto platObj = std::make_shared<Aion::Object3D>(objName);
         auto mat = std::make_shared<Aion::Material>();
         mat->BaseColor = plat.Color;
@@ -2507,7 +2652,7 @@ namespace BlockJumper
         std::vector<std::shared_ptr<Aion::Object3D>> sceneObjs;
         sceneObjs.reserve(startPlatforms.size());
 
-        for (const auto& plat : startPlatforms)
+        for (auto& plat : startPlatforms)
         {
             auto platObj = CreatePlatformObject(plat, 1, plat.Name);
             if (m_scene)
@@ -2518,6 +2663,8 @@ namespace BlockJumper
         }
 
         std::vector<std::shared_ptr<Aion::Object3D>> decorObjs;
+        std::vector<DecorInstanceRef> decorInstanceRefs;
+        m_activeSegmentDecorRefs = &decorInstanceRefs;
 
         auto addDecor = [&](const std::shared_ptr<Aion::Model>& model, const Aion::Vector3& pos, float scale, float rotY, const std::string& name) {
             auto decor = CreateDecorObject(model, pos, scale, rotY, name);
@@ -2549,7 +2696,8 @@ namespace BlockJumper
         m_lastExitPoint = exitPoint;
 
         // Environmental side decorations and background platforms framing Starting Plaza flanks
-        SpawnSegmentSideDecorations(0, 1, entryPoint, exitPoint, decorObjs);
+        SpawnSegmentSideDecorations(0, 1, entryPoint, exitPoint, startPlatforms, decorObjs);
+        m_activeSegmentDecorRefs = nullptr;
 
         auto startSegment = std::make_shared<LevelSegment>(
             0,
@@ -2559,7 +2707,8 @@ namespace BlockJumper
             exitPoint,
             std::move(startPlatforms),
             std::move(sceneObjs),
-            std::move(decorObjs));
+            std::move(decorObjs),
+            std::move(decorInstanceRefs));
 
         m_activeSegments.push_back(startSegment);
         m_segmentsGenerated = 1;
@@ -2805,9 +2954,35 @@ namespace BlockJumper
 
         if (matching.empty())
         {
+            int closestDiffDist = 999999;
             for (size_t i = 0; i < m_patterns.size(); ++i)
             {
-                matching.push_back(static_cast<int>(i));
+                int dist = 0;
+                if (targetDifficulty < m_patterns[i].MinDifficulty)
+                {
+                    dist = m_patterns[i].MinDifficulty - targetDifficulty;
+                }
+                else if (targetDifficulty > m_patterns[i].MaxDifficulty)
+                {
+                    dist = targetDifficulty - m_patterns[i].MaxDifficulty;
+                }
+                closestDiffDist = std::min(closestDiffDist, dist);
+            }
+            for (size_t i = 0; i < m_patterns.size(); ++i)
+            {
+                int dist = 0;
+                if (targetDifficulty < m_patterns[i].MinDifficulty)
+                {
+                    dist = m_patterns[i].MinDifficulty - targetDifficulty;
+                }
+                else if (targetDifficulty > m_patterns[i].MaxDifficulty)
+                {
+                    dist = targetDifficulty - m_patterns[i].MaxDifficulty;
+                }
+                if (dist == closestDiffDist)
+                {
+                    matching.push_back(static_cast<int>(i));
+                }
             }
         }
 
@@ -2934,7 +3109,14 @@ namespace BlockJumper
         size_t platformIndex,
         std::vector<std::shared_ptr<Aion::Object3D>>& decorObjs)
     {
-        if (plat.IsSolidObstacle || plat.IsMoving || plat.IsPeriodicHazard || std::string_view(plat.Name).find("Start") != std::string_view::npos)
+        if (plat.IsSolidObstacle || plat.IsMoving || plat.IsPeriodicHazard ||
+            (plat.Name && std::string_view(plat.Name).find("Start") != std::string_view::npos))
+        {
+            return;
+        }
+
+        if (!std::isfinite(plat.Dimensions.x) || !std::isfinite(plat.Dimensions.y) ||
+            !std::isfinite(plat.Dimensions.z) || plat.Dimensions.y <= 0.05f)
         {
             return;
         }
@@ -2952,19 +3134,46 @@ namespace BlockJumper
         std::uniform_real_distribution<float> rotDist(0.0f, 360.0f);
         std::uniform_real_distribution<float> scaleJitter(0.92f, 1.08f);
 
+        auto getBaseModelHorizRadius = [&](const std::shared_ptr<Aion::Model>& model) -> float {
+            if (model == m_mfRocksHighModel || model == m_mfRocksLowModel) return 0.50f;
+            if (model == m_mfStonesModel) return 0.46f;
+            if (model == m_pkFlowersModel || model == m_pkStonesModel) return 0.40f;
+            if (model == m_pkTreePineSmallModel || model == m_pkTreePineSnowSmallModel || model == m_pkRocksModel) return 0.34f;
+            if (model == m_pkFlowersTallModel) return 0.31f;
+            if (model == m_pkPlantModel || model == m_pkGrassModel) return 0.29f;
+            return 0.40f;
+        };
+
         auto addPlatDecor = [&](const std::shared_ptr<Aion::Model>& model,
                                 const Aion::Vector3& pos,
                                 float scale,
                                 float rotY,
                                 const std::string& name) {
-            auto d = CreateDecorObject(model, pos, scale, rotY, name);
+            if (!model || model->GetRootNodes().empty() || scale <= 0.0f)
+            {
+                return;
+            }
+
+            // Clamp decoration footprint strictly within the supporting platform's flat top plateau
+            constexpr float flatTopRatio = 0.85f;
+            float modelRadius = getBaseModelHorizRadius(model) * scale;
+            float safeHalfX = std::max(0.0f, 0.5f * plat.Dimensions.x * flatTopRatio - modelRadius);
+            float safeHalfZ = std::max(0.0f, 0.5f * plat.Dimensions.z * flatTopRatio - modelRadius);
+
+            Aion::Vector3 groundedPos = pos;
+            groundedPos.x = std::clamp(groundedPos.x, plat.Position.x - safeHalfX, plat.Position.x + safeHalfX);
+            groundedPos.z = std::clamp(groundedPos.z, plat.Position.z - safeHalfZ, plat.Position.z + safeHalfZ);
+            // rocks-high.glb has a centered Y pivot [-0.5, +0.5]; all other Kenney flora/rocks have base pivot at Y=0.
+            groundedPos.y = topY + ((model == m_mfRocksHighModel) ? (0.30f * scale) : 0.0f);
+
+            auto d = CreateDecorObject(model, groundedPos, scale, rotY, name);
             if (d) decorObjs.push_back(d);
         };
 
         // Determine corner flank offset (leaving landing center clear and inside platform bounds)
-        // 4 corner flanks: NW, NE, SW, SE (inset 0.30 to avoid edge clipping)
-        const float offX = 0.30f * plat.Dimensions.x;
-        const float offZ = 0.30f * plat.Dimensions.z;
+        // 4 corner flanks: NW, NE, SW, SE (inset 0.27 to keep multi-object accents well inside top edges)
+        const float offX = 0.27f * plat.Dimensions.x;
+        const float offZ = 0.27f * plat.Dimensions.z;
         const Aion::Vector3 cornerOffsets[4] = {
             Aion::Vector3(-offX, 0.0f,  offZ), // NW
             Aion::Vector3( offX, 0.0f,  offZ), // NE
@@ -2975,6 +3184,12 @@ namespace BlockJumper
         int chosenCorner = static_cast<int>((seed + platformIndex) % 4);
         Aion::Vector3 primaryPos = plat.Position + cornerOffsets[chosenCorner];
         primaryPos.y = topY;
+
+        // Secondary accent offsets step inward along the platform perimeter rather than outward over edges
+        const float inwardX = (cornerOffsets[chosenCorner].x > 0.0f) ? -1.0f : 1.0f;
+        const float inwardZ = (cornerOffsets[chosenCorner].z > 0.0f) ? -1.0f : 1.0f;
+        const Aion::Vector3 subOffsetAlongX(inwardX * 0.30f, 0.0f, inwardZ * 0.08f);
+        const Aion::Vector3 subOffsetAlongZ(inwardX * 0.08f, 0.0f, inwardZ * 0.30f);
 
         // Large platforms (>= 3.2m): 6 distinct multi-object nature compositions (rocks, trees, flowers only)
         if (minDim >= 3.2f)
@@ -3007,13 +3222,13 @@ namespace BlockJumper
                     if (difficulty <= 3) // Grassland
                     {
                         addPlatDecor(m_pkRocksModel, primaryPos, 0.85f * scaleJitter(platRng), baseRot, "Decor_Boulders");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(0.30f, 0.0f, -0.26f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongX;
                         addPlatDecor(m_pkFlowersTallModel, subPos, 0.82f * scaleJitter(platRng), baseRot + 45.0f, "Decor_TallFlowers");
                     }
                     else // Snow
                     {
                         addPlatDecor(m_pkRocksModel, primaryPos, 0.90f * scaleJitter(platRng), baseRot, "Decor_SnowBoulders");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(0.30f, 0.0f, -0.26f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongX;
                         addPlatDecor(m_mfStonesModel, subPos, 0.85f * scaleJitter(platRng), baseRot + 60.0f, "Decor_SnowStones");
                     }
                     break;
@@ -3023,13 +3238,13 @@ namespace BlockJumper
                     if (difficulty <= 3) // Grassland
                     {
                         addPlatDecor(m_pkPlantModel, primaryPos, 0.90f * scaleJitter(platRng), baseRot, "Decor_Bush");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(-0.28f, 0.0f, 0.26f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongZ;
                         addPlatDecor(m_pkFlowersModel, subPos, 0.82f * scaleJitter(platRng), baseRot + 80.0f, "Decor_Flowers");
                     }
                     else // Snow
                     {
                         addPlatDecor(m_mfRocksLowModel, primaryPos, 0.85f * scaleJitter(platRng), baseRot, "Decor_SnowRocksLow");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(-0.28f, 0.0f, 0.26f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongZ;
                         addPlatDecor(m_pkStonesModel, subPos, 0.80f * scaleJitter(platRng), baseRot + 45.0f, "Decor_SnowStones");
                     }
                     break;
@@ -3039,13 +3254,13 @@ namespace BlockJumper
                     if (difficulty <= 3) // Grassland
                     {
                         addPlatDecor(m_pkTreePineSmallModel, primaryPos, 0.58f * scaleJitter(platRng), baseRot, "Decor_MiniPine");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(0.28f, 0.0f, 0.28f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongX;
                         addPlatDecor(m_pkFlowersTallModel, subPos, 0.80f * scaleJitter(platRng), baseRot + 120.0f, "Decor_PineFlowers");
                     }
                     else // Snow
                     {
                         addPlatDecor(m_pkTreePineSnowSmallModel, primaryPos, 0.58f * scaleJitter(platRng), baseRot, "Decor_SnowPineSmall");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(0.28f, 0.0f, 0.28f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongX;
                         addPlatDecor(m_pkRocksModel, subPos, 0.75f * scaleJitter(platRng), baseRot + 45.0f, "Decor_SnowPineRocks");
                     }
                     break;
@@ -3055,13 +3270,13 @@ namespace BlockJumper
                     if (difficulty <= 3) // Grassland
                     {
                         addPlatDecor(m_mfRocksHighModel, primaryPos, 0.65f * scaleJitter(platRng), baseRot, "Decor_RockHigh");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(-0.30f, 0.0f, -0.22f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongZ;
                         addPlatDecor(m_mfStonesModel, subPos, 0.80f * scaleJitter(platRng), baseRot + 30.0f, "Decor_RockStones");
                     }
                     else // Snow
                     {
                         addPlatDecor(m_mfRocksHighModel, primaryPos, 0.65f * scaleJitter(platRng), baseRot, "Decor_SnowRockHigh");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(-0.30f, 0.0f, -0.22f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongZ;
                         addPlatDecor(m_mfStonesModel, subPos, 0.80f * scaleJitter(platRng), baseRot + 40.0f, "Decor_SnowRockStones");
                     }
                     break;
@@ -3071,13 +3286,13 @@ namespace BlockJumper
                     if (difficulty <= 3) // Grassland
                     {
                         addPlatDecor(m_pkRocksModel, primaryPos, 0.88f * scaleJitter(platRng), baseRot, "Decor_Boulder");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(0.30f, 0.0f, -0.26f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongX;
                         addPlatDecor(m_pkFlowersModel, subPos, 0.82f * scaleJitter(platRng), baseRot + 75.0f, "Decor_BoulderFlowers");
                     }
                     else // Snow
                     {
                         addPlatDecor(m_pkRocksModel, primaryPos, 0.90f * scaleJitter(platRng), baseRot, "Decor_SnowBoulder");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(0.30f, 0.0f, -0.26f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongX;
                         addPlatDecor(m_mfRocksLowModel, subPos, 0.78f * scaleJitter(platRng), baseRot + 50.0f, "Decor_SnowBoulderLow");
                     }
                     break;
@@ -3088,13 +3303,13 @@ namespace BlockJumper
                     if (difficulty <= 3) // Grassland
                     {
                         addPlatDecor(m_pkTreePineSmallModel, primaryPos, 0.58f * scaleJitter(platRng), baseRot, "Decor_MiniPine");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(-0.26f, 0.0f, 0.28f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongZ;
                         addPlatDecor(m_pkRocksModel, subPos, 0.75f * scaleJitter(platRng), baseRot + 90.0f, "Decor_MiniPineRocks");
                     }
                     else // Snow
                     {
                         addPlatDecor(m_pkTreePineSnowSmallModel, primaryPos, 0.58f * scaleJitter(platRng), baseRot, "Decor_SnowMiniPine");
-                        Aion::Vector3 subPos = primaryPos + Aion::Vector3(-0.26f, 0.0f, 0.28f);
+                        Aion::Vector3 subPos = primaryPos + subOffsetAlongZ;
                         addPlatDecor(m_mfStonesModel, subPos, 0.78f * scaleJitter(platRng), baseRot + 90.0f, "Decor_SnowMiniPineStones");
                     }
                     break;
@@ -3223,192 +3438,166 @@ namespace BlockJumper
         int segmentIndex,
         std::vector<std::shared_ptr<Aion::Object3D>>& decorObjs)
     {
-        auto addIslandPart = [&](const std::shared_ptr<Aion::Model>& model,
-                                 const Aion::Vector3& pos,
-                                 float scale,
-                                 float rotY,
-                                 const std::string& name) {
-            if (!model) return;
-            auto d = CreateDecorObject(model, pos, scale, rotY, name);
-            if (d) decorObjs.push_back(d);
-        };
+        if (baseScale <= 0.05f || !std::isfinite(centerPos.x) || !std::isfinite(centerPos.y) || !std::isfinite(centerPos.z))
+        {
+            return;
+        }
 
         std::string prefix = "DecorSide_Island_S" + std::to_string(segmentIndex) + "_";
         bool isSnow = (difficulty >= 4);
 
-        // Height of core tall foundation block (model baseHeight=2.0)
-        float coreH = 2.0f * baseScale;
-        float topY = centerPos.y + coreH;
+        // Resolve supporting land foundation model, exact height, and scale BEFORE placing any flora
+        bool useOverhangCore = (type == IslandType::AncientGrove ||
+                                type == IslandType::ExpeditionCamp ||
+                                type == IslandType::DistantHorizon);
+        const char* islandSuffix = "AncientGrove";
+        switch (type)
+        {
+            case IslandType::AncientGrove:    islandSuffix = "AncientGrove"; break;
+            case IslandType::CliffSanctuary:  islandSuffix = "CliffSanctuary"; break;
+            case IslandType::ExpeditionCamp:  islandSuffix = "ExpeditionCamp"; break;
+            case IslandType::WildflowerRidge: islandSuffix = "WildflowerRidge"; break;
+            case IslandType::DistantHorizon:  islandSuffix = "DistantHorizon"; break;
+        }
 
-        float rad = Aion::Math::Radians(rotYDegrees);
-        float cosR = std::cos(rad);
-        float sinR = std::sin(rad);
-        auto rotateOffset = [cosR, sinR](float lx, float lz) -> std::pair<float, float> {
-            return {lx * cosR - lz * sinR, lx * sinR + lz * cosR};
+        std::shared_ptr<Aion::Model> tallCore = isSnow
+            ? (useOverhangCore ? m_pkSnowOverhangTallModel : m_pkSnowLargeTallModel)
+            : (useOverhangCore ? m_pkGrassOverhangTallModel : m_pkGrassLargeTallModel);
+        std::shared_ptr<Aion::Model> fallbackCore = isSnow ? m_snowLargeModel : m_grassLargeModel;
+        std::shared_ptr<Aion::Model> coreModel = tallCore ? tallCore : fallbackCore;
+
+        // Never spawn floating island vegetation if the supporting island land block is unavailable
+        if (!coreModel || coreModel->GetRootNodes().empty())
+        {
+            return;
+        }
+
+        float coreBaseHeight = (coreModel == tallCore) ? 2.0f : 1.0f;
+        float foundationScale = (type == IslandType::DistantHorizon) ? (baseScale * 1.15f) : baseScale;
+        float topY = centerPos.y + coreBaseHeight * foundationScale;
+
+        auto coreObj = CreateDecorObject(
+            coreModel, centerPos, foundationScale, rotYDegrees, prefix + "PlatCore_" + islandSuffix);
+        if (!coreObj)
+        {
+            return;
+        }
+        decorObjs.push_back(coreObj);
+
+        // Use the exact same Y-axis quaternion convention as CreateDecorObject so local island offsets
+        // stay locked to the rotated square PlatCore plateau at every rotYDegrees angle.
+        Aion::Quaternion islandRot = (std::abs(rotYDegrees) > 0.001f)
+            ? Aion::Quaternion::FromEuler(0.0f, Aion::Math::Radians(rotYDegrees), 0.0f)
+            : Aion::Quaternion::Identity();
+
+        auto getFloraGroundRadius = [&](const std::shared_ptr<Aion::Model>& model) -> float {
+            if (model == m_pkFlowersModel) return 0.36f;
+            if (model == m_pkFlowersTallModel) return 0.28f;
+            if (model == m_mfPlantModel) return 0.24f;
+            // Trees have narrow centered trunks (~0.18 in model space) with elevated canopy foliage
+            return 0.22f;
+        };
+
+        auto addIslandFlora = [&](const std::shared_ptr<Aion::Model>& model,
+                                  float localX,
+                                  float localZ,
+                                  float scale,
+                                  float rotY,
+                                  const std::string& name) {
+            if (!model || model->GetRootNodes().empty() || scale <= 0.0f)
+            {
+                return;
+            }
+
+            // Clamp local (X, Z) within the island block's flat top plateau [-0.84*foundationScale, +0.84*foundationScale]
+            constexpr float islandFlatHalfUnit = 0.84f;
+            float maxLocalExtent = std::max(0.0f, islandFlatHalfUnit * foundationScale - getFloraGroundRadius(model) * scale);
+            float clampedLX = std::clamp(localX, -maxLocalExtent, maxLocalExtent);
+            float clampedLZ = std::clamp(localZ, -maxLocalExtent, maxLocalExtent);
+            Aion::Vector3 worldOff = islandRot * Aion::Vector3(clampedLX, 0.0f, clampedLZ);
+
+            auto d = CreateDecorObject(
+                model,
+                Aion::Vector3(centerPos.x + worldOff.x, topY, centerPos.z + worldOff.z),
+                scale,
+                rotY,
+                name);
+            if (d) decorObjs.push_back(d);
         };
 
         switch (type)
         {
             case IslandType::AncientGrove:
             {
-                // --- 1. Big Platform Foundation (The bottom / land IS the platform) ---
-                auto coreModel = isSnow ? (m_pkSnowOverhangTallModel ? m_pkSnowOverhangTallModel : m_snowLargeModel)
-                                        : (m_pkGrassOverhangTallModel ? m_pkGrassOverhangTallModel : m_grassLargeModel);
-                addIslandPart(coreModel, centerPos, baseScale, rotYDegrees, prefix + "PlatCore_AncientGrove");
-
-                // --- 2. Trees (Strictly on the big platform plateau, clean clearance) ---
                 auto tree1Model = isSnow ? m_pkTreePineSnowModel : m_mfTreeHighModel;
-                addIslandPart(tree1Model, Aion::Vector3(centerPos.x, topY, centerPos.z),
-                              2.4f, rotYDegrees + 20.0f, prefix + "TreeCenter_AncientGrove");
+                addIslandFlora(tree1Model, 0.0f, 0.0f, 2.4f, rotYDegrees + 20.0f, prefix + "TreeCenter_AncientGrove");
 
-                auto [t2x, t2z] = rotateOffset(1.1f, 0.9f);
                 auto tree2Model = isSnow ? m_pkTreeSnowModel : m_mfTreeModel;
-                addIslandPart(tree2Model, Aion::Vector3(centerPos.x + t2x, topY, centerPos.z + t2z),
-                              1.6f, rotYDegrees + 110.0f, prefix + "TreeSub_AncientGrove");
+                addIslandFlora(tree2Model, 1.1f, 0.9f, 1.6f, rotYDegrees + 110.0f, prefix + "TreeSub_AncientGrove");
 
-                // --- 3. Flora & Flowers (Strictly plants and flowers, no rocks/stones) ---
-                auto [b1x, b1z] = rotateOffset(-1.0f, -0.8f);
-                addIslandPart(m_mfPlantModel, Aion::Vector3(centerPos.x + b1x, topY, centerPos.z + b1z),
-                              1.8f, rotYDegrees + 75.0f, prefix + "PlantFern_AncientGrove");
-
-                auto [flx, flz] = rotateOffset(0.9f, -1.0f);
-                addIslandPart(m_pkFlowersTallModel, Aion::Vector3(centerPos.x + flx, topY, centerPos.z + flz),
-                              1.6f, rotYDegrees + 30.0f, prefix + "FlowersTall_AncientGrove");
-
-                auto [f2x, f2z] = rotateOffset(-0.8f, 1.0f);
-                addIslandPart(m_pkFlowersModel, Aion::Vector3(centerPos.x + f2x, topY, centerPos.z + f2z),
-                              1.5f, rotYDegrees + 60.0f, prefix + "FlowersLow_AncientGrove");
+                addIslandFlora(m_mfPlantModel, -1.0f, -0.8f, 1.8f, rotYDegrees + 75.0f, prefix + "PlantFern_AncientGrove");
+                addIslandFlora(m_pkFlowersTallModel, 0.9f, -1.0f, 1.6f, rotYDegrees + 30.0f, prefix + "FlowersTall_AncientGrove");
+                addIslandFlora(m_pkFlowersModel, -0.8f, 1.0f, 1.5f, rotYDegrees + 60.0f, prefix + "FlowersLow_AncientGrove");
                 break;
             }
 
             case IslandType::CliffSanctuary:
             {
-                // --- 1. Big Platform Foundation (The bottom / land IS the platform) ---
-                auto coreModel = isSnow ? (m_pkSnowLargeTallModel ? m_pkSnowLargeTallModel : m_snowLargeModel)
-                                        : (m_pkGrassLargeTallModel ? m_pkGrassLargeTallModel : m_grassLargeModel);
-                addIslandPart(coreModel, centerPos, baseScale, rotYDegrees, prefix + "PlatCore_CliffSanctuary");
-
-                // --- 2. Trees (Strictly on the big platform plateau, clean clearance) ---
                 auto tree1Model = isSnow ? m_pkTreePineSnowModel : m_mfTreeHighModel;
-                addIslandPart(tree1Model, Aion::Vector3(centerPos.x, topY, centerPos.z),
-                              2.4f, rotYDegrees + 40.0f, prefix + "TreeTower_CliffSanctuary");
+                addIslandFlora(tree1Model, 0.0f, 0.0f, 2.4f, rotYDegrees + 40.0f, prefix + "TreeTower_CliffSanctuary");
 
-                auto [t2x, t2z] = rotateOffset(-1.0f, -0.9f);
                 auto tree2Model = isSnow ? m_pkTreeSnowModel : m_pkTreePineModel;
-                addIslandPart(tree2Model, Aion::Vector3(centerPos.x + t2x, topY, centerPos.z + t2z),
-                              1.6f, rotYDegrees + 150.0f, prefix + "TreePine_CliffSanctuary");
+                addIslandFlora(tree2Model, -1.0f, -0.9f, 1.6f, rotYDegrees + 150.0f, prefix + "TreePine_CliffSanctuary");
 
-                // --- 3. Flora & Flowers (Strictly plants and flowers, no rocks/stones) ---
-                auto [b1x, b1z] = rotateOffset(-0.9f, 1.0f);
-                addIslandPart(m_mfPlantModel, Aion::Vector3(centerPos.x + b1x, topY, centerPos.z + b1z),
-                              1.8f, rotYDegrees + 200.0f, prefix + "PlantFern_CliffSanctuary");
+                addIslandFlora(m_mfPlantModel, -0.9f, 1.0f, 1.8f, rotYDegrees + 200.0f, prefix + "PlantFern_CliffSanctuary");
 
-                auto [flx, flz] = rotateOffset(0.9f, -0.9f);
                 auto floraModel = isSnow ? m_pkTreePineSnowSmallModel : m_pkFlowersTallModel;
-                addIslandPart(floraModel, Aion::Vector3(centerPos.x + flx, topY, centerPos.z + flz),
-                              1.6f, rotYDegrees + 30.0f, prefix + "Flora_CliffSanctuary");
-
-                auto [f1x, f1z] = rotateOffset(1.0f, 0.9f);
-                addIslandPart(m_pkFlowersModel, Aion::Vector3(centerPos.x + f1x, topY, centerPos.z + f1z),
-                              1.5f, rotYDegrees + 45.0f, prefix + "Flowers_CliffSanctuary");
+                addIslandFlora(floraModel, 0.9f, -0.9f, 1.6f, rotYDegrees + 30.0f, prefix + "Flora_CliffSanctuary");
+                addIslandFlora(m_pkFlowersModel, 1.0f, 0.9f, 1.5f, rotYDegrees + 45.0f, prefix + "Flowers_CliffSanctuary");
                 break;
             }
 
             case IslandType::ExpeditionCamp:
             {
-                // --- 1. Big Platform Foundation (The bottom / land IS the platform) ---
-                auto coreModel = isSnow ? (m_pkSnowOverhangTallModel ? m_pkSnowOverhangTallModel : m_snowLargeModel)
-                                        : (m_pkGrassOverhangTallModel ? m_pkGrassOverhangTallModel : m_grassLargeModel);
-                addIslandPart(coreModel, centerPos, baseScale, rotYDegrees, prefix + "PlatCore_ExpeditionCamp");
-
-                // --- 2. Trees (Strictly on the big platform plateau, clean clearance) ---
                 auto tree1Model = isSnow ? m_pkTreePineSnowModel : m_mfTreeHighModel;
-                addIslandPart(tree1Model, Aion::Vector3(centerPos.x, topY, centerPos.z),
-                              2.4f, rotYDegrees + 10.0f, prefix + "TreeHigh_ExpeditionCamp");
+                addIslandFlora(tree1Model, 0.0f, 0.0f, 2.4f, rotYDegrees + 10.0f, prefix + "TreeHigh_ExpeditionCamp");
 
-                auto [t2x, t2z] = rotateOffset(1.1f, -0.9f);
                 auto tree2Model = isSnow ? m_pkTreeSnowModel : m_mfTreeModel;
-                addIslandPart(tree2Model, Aion::Vector3(centerPos.x + t2x, topY, centerPos.z + t2z),
-                              1.6f, rotYDegrees + 130.0f, prefix + "TreeSub_ExpeditionCamp");
+                addIslandFlora(tree2Model, 1.1f, -0.9f, 1.6f, rotYDegrees + 130.0f, prefix + "TreeSub_ExpeditionCamp");
 
-                // --- 3. Flora & Flowers (Strictly plants and flowers, no rocks/stones) ---
-                auto [bx, bz] = rotateOffset(0.8f, 0.9f);
-                addIslandPart(m_mfPlantModel, Aion::Vector3(centerPos.x + bx, topY, centerPos.z + bz),
-                              1.8f, rotYDegrees + 175.0f, prefix + "PlantBush_ExpeditionCamp");
-
-                auto [fl1x, fl1z] = rotateOffset(-0.9f, 0.9f);
-                addIslandPart(m_pkFlowersTallModel, Aion::Vector3(centerPos.x + fl1x, topY, centerPos.z + fl1z),
-                              1.6f, rotYDegrees + 60.0f, prefix + "Flowers_ExpeditionCamp");
-
-                auto [fl2x, fl2z] = rotateOffset(-1.0f, -0.8f);
-                addIslandPart(m_pkFlowersModel, Aion::Vector3(centerPos.x + fl2x, topY, centerPos.z + fl2z),
-                              1.5f, rotYDegrees + 15.0f, prefix + "FlowersSub_ExpeditionCamp");
+                addIslandFlora(m_mfPlantModel, 0.8f, 0.9f, 1.8f, rotYDegrees + 175.0f, prefix + "PlantBush_ExpeditionCamp");
+                addIslandFlora(m_pkFlowersTallModel, -0.9f, 0.9f, 1.6f, rotYDegrees + 60.0f, prefix + "Flowers_ExpeditionCamp");
+                addIslandFlora(m_pkFlowersModel, -1.0f, -0.8f, 1.5f, rotYDegrees + 15.0f, prefix + "FlowersSub_ExpeditionCamp");
                 break;
             }
 
             case IslandType::WildflowerRidge:
             {
-                // --- 1. Big Platform Foundation (The bottom / land IS the platform) ---
-                auto coreModel = isSnow ? (m_pkSnowLargeTallModel ? m_pkSnowLargeTallModel : m_snowLargeModel)
-                                        : (m_pkGrassLargeTallModel ? m_pkGrassLargeTallModel : m_grassLargeModel);
-                addIslandPart(coreModel, centerPos, baseScale, rotYDegrees, prefix + "PlatCore_WildflowerRidge");
-
-                // --- 2. Trees (Strictly on the big platform plateau, clean clearance) ---
                 auto tree1Model = isSnow ? m_pkTreePineSnowModel : m_mfTreeHighModel;
-                addIslandPart(tree1Model, Aion::Vector3(centerPos.x, topY, centerPos.z),
-                              2.4f, rotYDegrees + 45.0f, prefix + "TreeCenter_WildflowerRidge");
+                addIslandFlora(tree1Model, 0.0f, 0.0f, 2.4f, rotYDegrees + 45.0f, prefix + "TreeCenter_WildflowerRidge");
 
-                auto [t2x, t2z] = rotateOffset(-1.1f, -0.9f);
                 auto pineModel = isSnow ? m_pkTreePineSnowSmallModel : m_pkTreePineModel;
-                addIslandPart(pineModel, Aion::Vector3(centerPos.x + t2x, topY, centerPos.z + t2z),
-                              1.6f, rotYDegrees + 250.0f, prefix + "TreePine_WildflowerRidge");
+                addIslandFlora(pineModel, -1.1f, -0.9f, 1.6f, rotYDegrees + 250.0f, prefix + "TreePine_WildflowerRidge");
 
-                // --- 3. Flora & Flowers (Strictly plants and flowers, no rocks/stones) ---
-                auto [fl1x, fl1z] = rotateOffset(1.0f, -0.8f);
                 auto flowersModel = isSnow ? m_pkFlowersModel : m_pkFlowersTallModel;
-                addIslandPart(flowersModel, Aion::Vector3(centerPos.x + fl1x, topY, centerPos.z + fl1z),
-                              1.8f, rotYDegrees + 80.0f, prefix + "Flowers_WildflowerRidge");
-
-                auto [fl2x, fl2z] = rotateOffset(-0.8f, 0.9f);
-                addIslandPart(m_pkFlowersModel, Aion::Vector3(centerPos.x + fl2x, topY, centerPos.z + fl2z),
-                              1.6f, rotYDegrees + 130.0f, prefix + "FlowersLow_WildflowerRidge");
-
-                auto [bx, bz] = rotateOffset(0.8f, 1.0f);
-                addIslandPart(m_mfPlantModel, Aion::Vector3(centerPos.x + bx, topY, centerPos.z + bz),
-                              1.7f, rotYDegrees + 310.0f, prefix + "PlantFern_WildflowerRidge");
+                addIslandFlora(flowersModel, 1.0f, -0.8f, 1.8f, rotYDegrees + 80.0f, prefix + "Flowers_WildflowerRidge");
+                addIslandFlora(m_pkFlowersModel, -0.8f, 0.9f, 1.6f, rotYDegrees + 130.0f, prefix + "FlowersLow_WildflowerRidge");
+                addIslandFlora(m_mfPlantModel, 0.8f, 1.0f, 1.7f, rotYDegrees + 310.0f, prefix + "PlantFern_WildflowerRidge");
                 break;
             }
 
             case IslandType::DistantHorizon:
             default:
             {
-                // --- 1. Big Platform Foundation (The bottom / land IS the platform) ---
-                auto coreModel = isSnow ? (m_pkSnowOverhangTallModel ? m_pkSnowOverhangTallModel : m_snowLargeModel)
-                                        : (m_pkGrassOverhangTallModel ? m_pkGrassOverhangTallModel : m_grassLargeModel);
-                addIslandPart(coreModel, centerPos, baseScale * 1.15f, rotYDegrees, prefix + "PlatCore_DistantHorizon");
-
-                // --- 2. Trees (Strictly on the big platform plateau, clean clearance) ---
                 auto treeModel = isSnow ? m_pkTreePineSnowModel : m_mfTreeHighModel;
-                addIslandPart(treeModel, Aion::Vector3(centerPos.x, topY, centerPos.z),
-                              2.6f, rotYDegrees, prefix + "TreeMonument_DistantHorizon");
+                addIslandFlora(treeModel, 0.0f, 0.0f, 2.6f, rotYDegrees, prefix + "TreeMonument_DistantHorizon");
 
-                auto [t2x, t2z] = rotateOffset(1.2f, 0.9f);
                 auto tree2Model = isSnow ? m_pkTreeSnowModel : m_mfTreeModel;
-                addIslandPart(tree2Model, Aion::Vector3(centerPos.x + t2x, topY, centerPos.z + t2z),
-                              1.8f, rotYDegrees + 120.0f, prefix + "TreeSub_DistantHorizon");
+                addIslandFlora(tree2Model, 1.2f, 0.9f, 1.8f, rotYDegrees + 120.0f, prefix + "TreeSub_DistantHorizon");
 
-                // --- 3. Flora & Flowers (Strictly plants and flowers, no rocks/stones) ---
-                auto [bx, bz] = rotateOffset(-1.0f, 1.0f);
-                addIslandPart(m_mfPlantModel, Aion::Vector3(centerPos.x + bx, topY, centerPos.z + bz),
-                              2.0f, rotYDegrees + 180.0f, prefix + "PlantHuge_DistantHorizon");
-
-                auto [flx, flz] = rotateOffset(1.0f, -0.9f);
-                addIslandPart(m_pkFlowersTallModel, Aion::Vector3(centerPos.x + flx, topY, centerPos.z + flz),
-                              1.7f, rotYDegrees + 80.0f, prefix + "Flowers_DistantHorizon");
-
-                auto [fl2x, fl2z] = rotateOffset(-0.9f, -1.0f);
-                addIslandPart(m_pkFlowersModel, Aion::Vector3(centerPos.x + fl2x, topY, centerPos.z + fl2z),
-                              1.6f, rotYDegrees + 220.0f, prefix + "FlowersSub_DistantHorizon");
+                addIslandFlora(m_mfPlantModel, -1.0f, 1.0f, 2.0f, rotYDegrees + 180.0f, prefix + "PlantHuge_DistantHorizon");
+                addIslandFlora(m_pkFlowersTallModel, 1.0f, -0.9f, 1.7f, rotYDegrees + 80.0f, prefix + "Flowers_DistantHorizon");
+                addIslandFlora(m_pkFlowersModel, -0.9f, -1.0f, 1.6f, rotYDegrees + 220.0f, prefix + "FlowersSub_DistantHorizon");
                 break;
             }
         }
@@ -3419,6 +3608,7 @@ namespace BlockJumper
         int difficulty,
         const Aion::Vector3& entryPoint,
         const Aion::Vector3& exitPoint,
+        const std::vector<PlatformBox>& currentSegmentPlatforms,
         std::vector<std::shared_ptr<Aion::Object3D>>& decorObjs)
     {
         // Special handling for Starting Plaza (segmentIndex == 0)
@@ -3453,19 +3643,33 @@ namespace BlockJumper
         std::uniform_real_distribution<float> scaleJitter(2.05f, 2.35f);
 
         auto ensureSafeIslandPos = [&](Aion::Vector3 pos, float sideSign) -> Aion::Vector3 {
-            // Strictly enforce visible separation gap (at least 9.0m from any platform boundary)
+            // Strictly enforce visible separation gap (at least 9.0m from any active or newly created platform boundary)
             constexpr float minSafeGap = 9.0f;
-            for (const auto& plat : m_activePlatforms)
-            {
-                float dx = pos.x - plat.Position.x;
-                float dz = pos.z - plat.Position.z;
-                float distXZ = std::sqrt(dx * dx + dz * dz);
-                float platRadius = 0.5f * std::max(plat.Dimensions.x, plat.Dimensions.z);
-                float requiredDist = platRadius + 4.5f + minSafeGap;
-                if (distXZ < requiredDist)
+            auto pushAwayFromList = [&](const std::vector<PlatformBox>& plats) {
+                for (const auto& plat : plats)
                 {
-                    float pushAmount = requiredDist - distXZ;
-                    pos = pos + rightNorm * (sideSign * pushAmount);
+                    float dx = pos.x - plat.Position.x;
+                    float dz = pos.z - plat.Position.z;
+                    float distXZ = std::sqrt(dx * dx + dz * dz);
+                    float platRadius = 0.5f * std::max(plat.Dimensions.x, plat.Dimensions.z);
+                    float requiredDist = platRadius + 4.5f + minSafeGap;
+                    if (distXZ < requiredDist)
+                    {
+                        float pushAmount = requiredDist - distXZ;
+                        pos = pos + rightNorm * (sideSign * pushAmount);
+                    }
+                }
+            };
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                pushAwayFromList(m_activePlatforms);
+                pushAwayFromList(currentSegmentPlatforms);
+                for (const auto& seg : m_activeSegments)
+                {
+                    if (seg)
+                    {
+                        pushAwayFromList(seg->GetPlatforms());
+                    }
                 }
             }
             return pos;
@@ -3525,15 +3729,25 @@ namespace BlockJumper
             return nullptr;
         }
 
-        int currentDiff = CalculateCurrentDifficulty();
+        int segmentIndex = static_cast<int>(m_segmentsGenerated);
+        int segmentsPerLevel = std::max(1, m_config.Difficulty.SegmentsPerDifficultyLevel);
+        int segmentStage = CalculateDifficultyForSegment(segmentIndex);
+        bool isStageOpeningSegment = (segmentIndex > 0) &&
+                                     ((segmentIndex % segmentsPerLevel) == 0) &&
+                                     (segmentStage > m_config.Difficulty.InitialDifficulty);
 
-        // Check breathing room pacing: occasionally generate an easier recovery segment
-        bool isBreathingRoom = (m_segmentsGenerated > 0) &&
+        // Check breathing room pacing: occasionally generate an easier recovery segment,
+        // while keeping stage-opening segments and Stage 5 precision segments at their true stage
+        // and keeping Snow/Alpine stages (>= 4) within the Snow theme.
+        bool isBreathingRoom = (segmentIndex > 0) &&
+                               !isStageOpeningSegment &&
+                               (segmentStage != 5) &&
                                (m_config.Difficulty.EasierSegmentInterval > 0) &&
-                               (m_segmentsGenerated % m_config.Difficulty.EasierSegmentInterval == 0) &&
-                               (currentDiff > 1);
+                               (segmentIndex % m_config.Difficulty.EasierSegmentInterval == 0) &&
+                               (segmentStage > 1);
 
-        int targetDiff = isBreathingRoom ? std::max(1, currentDiff - 1) : currentDiff;
+        int minAllowedStage = (segmentStage >= 4) ? 4 : 1;
+        int targetDiff = isBreathingRoom ? std::max(minAllowedStage, segmentStage - 1) : segmentStage;
 
         int patternIdx = forcePatternIndex;
         if (patternIdx >= 0 && patternIdx < static_cast<int>(m_patterns.size()))
@@ -3600,7 +3814,6 @@ namespace BlockJumper
                 pattern = std::move(candidatePattern);
             }
         }
-        int segmentIndex = static_cast<int>(m_segmentsGenerated);
 
         // Compute world offset so that segment's LocalEntryPoint aligns with m_lastExitPoint
         Aion::Vector3 worldOffset = m_lastExitPoint - pattern.LocalEntryPoint;
@@ -3614,6 +3827,8 @@ namespace BlockJumper
         sceneObjs.reserve(pattern.LocalPlatforms.size());
 
         std::vector<std::shared_ptr<Aion::Object3D>> decorObjs;
+        std::vector<DecorInstanceRef> decorInstanceRefs;
+        m_activeSegmentDecorRefs = &decorInstanceRefs;
 
         for (size_t i = 0; i < pattern.LocalPlatforms.size(); ++i)
         {
@@ -3636,7 +3851,8 @@ namespace BlockJumper
         }
 
         // Environmental side decorations and background platforms filling empty peripheral regions
-        SpawnSegmentSideDecorations(segmentIndex, targetDiff, worldEntryPoint, worldExitPoint, decorObjs);
+        SpawnSegmentSideDecorations(segmentIndex, targetDiff, worldEntryPoint, worldExitPoint, worldPlatforms, decorObjs);
+        m_activeSegmentDecorRefs = nullptr;
 
         m_lastExitPoint = worldExitPoint;
 
@@ -3649,7 +3865,8 @@ namespace BlockJumper
             worldExitPoint,
             std::move(worldPlatforms),
             std::move(sceneObjs),
-            std::move(decorObjs));
+            std::move(decorObjs),
+            std::move(decorInstanceRefs));
 
         m_activeSegments.push_back(segment);
         m_segmentsGenerated++;
@@ -3677,6 +3894,19 @@ namespace BlockJumper
                 m_scene->RemoveRoot(obj);
             }
         }
+        for (const auto& ref : segment->GetDecorationInstanceRefs())
+        {
+            if (ref.BatchIndex < m_decorBatches.size() && m_decorBatches[ref.BatchIndex].BatchObject)
+            {
+                auto& batchObj = m_decorBatches[ref.BatchIndex].BatchObject;
+                batchObj->RemoveInstance(ref.Handle);
+                if (batchObj->GetInstanceCount() == 0)
+                {
+                    batchObj->ClearInstances();
+                }
+            }
+        }
+        segment->ClearDecorationInstanceRefs();
         for (const auto& obj : segment->GetDecorationObjects())
         {
             if (m_scene && obj)
@@ -3723,6 +3953,41 @@ namespace BlockJumper
             count += seg->GetDecorationObjects().size();
         }
         return count;
+    }
+
+    size_t LevelManager::GetActiveInstancedBatchCount() const
+    {
+        size_t activeBatches = 0;
+        for (const auto& batch : m_decorBatches)
+        {
+            if (batch.BatchObject && batch.BatchObject->GetInstanceCount() > 0)
+            {
+                ++activeBatches;
+            }
+        }
+        return activeBatches;
+    }
+
+    size_t LevelManager::GetActiveInstancedDecorationCount() const
+    {
+        size_t totalInstances = 0;
+        for (const auto& batch : m_decorBatches)
+        {
+            if (batch.BatchObject)
+            {
+                totalInstances += batch.BatchObject->GetInstanceCount();
+            }
+        }
+        return totalInstances;
+    }
+
+    std::shared_ptr<Aion::InstancedMesh> LevelManager::GetDecorBatchObject(size_t batchIndex) const
+    {
+        if (batchIndex >= m_decorBatches.size())
+        {
+            return nullptr;
+        }
+        return m_decorBatches[batchIndex].BatchObject;
     }
 
     bool LevelManager::Update(const Aion::Vector3& playerPosition)

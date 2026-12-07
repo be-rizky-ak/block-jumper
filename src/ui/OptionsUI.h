@@ -7,13 +7,12 @@
 
 #include "Aion/Audio/AudioCategory.h"
 #include "Aion/Math/Vector4.h"
+#include "ui/UICanvas2D.h"
 
 namespace Aion
 {
     class AudioClip;
-    class Shader;
     class Texture;
-    class VertexArray;
 }
 
 namespace BlockJumper
@@ -157,8 +156,7 @@ namespace BlockJumper
         bool m_isOpen = false;
         SaveManager* m_saveManager = nullptr;
 
-        std::unique_ptr<Aion::Shader> m_shader;
-        std::unique_ptr<Aion::VertexArray> m_vertexArray;
+        UICanvas2D m_canvas;
 
         // Kenney UI Textures
         std::shared_ptr<Aion::Texture> m_texFontAtlas;

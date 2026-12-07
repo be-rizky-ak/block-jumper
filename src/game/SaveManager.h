@@ -62,8 +62,10 @@ namespace BlockJumper
 
         const std::string& GetFilePath() const { return m_filepath; }
 
+        static std::string ResolveDefaultSavePath();
+
     private:
-        std::string m_filepath = "block_jumper_save.json";
+        std::string m_filepath;
         float m_bestDistance = 0.0f;
         float m_masterVolume = 1.0f;
         float m_musicVolume = 0.5f;

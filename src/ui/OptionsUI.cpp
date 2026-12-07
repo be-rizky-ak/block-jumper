@@ -14,11 +14,8 @@
 #include "Aion/Core/KeyCodes.h"
 #include "Aion/Core/MouseCodes.h"
 #include "Aion/Core/Time.h"
-#include "Aion/Renderer/RenderCommand.h"
-#include "Aion/Renderer/Shader.h"
 #include "Aion/Renderer/Texture.h"
 #include "Aion/Renderer/TextureLibrary.h"
-#include "Aion/Renderer/VertexArray.h"
 #include "game/SaveManager.h"
 #include "ui/KenneyFontAtlas.h"
 #include "game/ResourcePath.h"
@@ -31,44 +28,6 @@ namespace BlockJumper
         {
             return ResolveAsset(path);
         }
-
-        const char* s_OptionsVertexShader = R"(#version 330 core
-layout(location = 0) in vec2 aPos;
-layout(location = 1) in vec2 aTexCoord;
-layout(location = 2) in vec4 aColor;
-
-out vec2 vTexCoord;
-out vec4 vColor;
-
-void main()
-{
-    gl_Position = vec4(aPos, 0.0, 1.0);
-    vTexCoord = aTexCoord;
-    vColor = aColor;
-}
-)";
-
-        const char* s_OptionsFragmentShader = R"(#version 330 core
-in vec2 vTexCoord;
-in vec4 vColor;
-out vec4 FragColor;
-
-uniform sampler2D uTexture;
-uniform int uUseTexture;
-
-void main()
-{
-    if (uUseTexture == 1)
-    {
-        vec4 texColor = texture(uTexture, vTexCoord);
-        FragColor = texColor * vColor;
-    }
-    else
-    {
-        FragColor = vColor;
-    }
-}
-)";
     } // namespace
 
     OptionsUI::OptionsUI() = default;
@@ -81,13 +40,13 @@ void main()
     std::shared_ptr<Aion::Texture> OptionsUI::LoadTexture(const std::string& relativePath)
     {
         std::string resolved = ResolveAssetPath(relativePath);
-        return Aion::TextureLibrary::Load(resolved);
+        return UICanvas2D::LoadTexture(resolved);
     }
 
     std::shared_ptr<Aion::Texture> OptionsUI::LoadSVGTexture(const std::string& relativePath, int targetWidth, int targetHeight)
     {
         std::string resolved = ResolveAssetPath(relativePath);
-        return Aion::TextureLibrary::LoadSVG(resolved, targetWidth, targetHeight);
+        return UICanvas2D::LoadSVGTexture(resolved, targetWidth, targetHeight);
     }
 
     void OptionsUI::Initialize()
@@ -97,10 +56,7 @@ void main()
             return;
         }
 
-        m_shader = std::make_unique<Aion::Shader>(s_OptionsVertexShader, s_OptionsFragmentShader);
-        m_vertexArray = std::make_unique<Aion::VertexArray>();
-        m_vertexArray->SetLayout({2, 2, 4});
-
+        m_canvas.Initialize();
         m_texWhiteFallback = Aion::TextureLibrary::GetWhiteTexture();
 
         // Load font atlas
@@ -144,8 +100,7 @@ void main()
         m_texWhiteFallback.reset();
         m_feedbackClip.reset();
 
-        m_vertexArray.reset();
-        m_shader.reset();
+        m_canvas.Shutdown();
 
         m_initialized = false;
     }
@@ -409,9 +364,18 @@ void main()
         else
         {
             // Mouse released: if SFX slider was being dragged, play final feedback sound
-            if (m_activeDraggingSlider == AudioSliderCategory::SFX)
+            if (m_activeDraggingSlider != AudioSliderCategory::None)
             {
-                TriggerSFXFeedback(true);
+                if (m_activeDraggingSlider == AudioSliderCategory::SFX)
+                {
+                    TriggerSFXFeedback(true);
+                }
+                if (m_dirty && m_saveManager)
+                {
+                    m_saveManager->SetVolumeSettings(m_masterVolume, m_musicVolume, m_sfxVolume);
+                    m_saveManager->Save();
+                    m_dirty = false;
+                }
             }
             m_activeDraggingSlider = AudioSliderCategory::None;
         }
@@ -558,26 +522,7 @@ void main()
 
     void OptionsUI::FlushBatch(const std::shared_ptr<Aion::Texture>& texture, const std::vector<float>& vertexBuffer)
     {
-        if (vertexBuffer.empty() || !m_shader || !m_vertexArray)
-        {
-            return;
-        }
-
-        m_shader->Use();
-
-        if (texture)
-        {
-            texture->Bind(0);
-            m_shader->SetInt("uTexture", 0);
-            m_shader->SetInt("uUseTexture", 1);
-        }
-        else
-        {
-            m_shader->SetInt("uUseTexture", 0);
-        }
-
-        m_vertexArray->SetDynamicVertexBuffer(vertexBuffer.data(), static_cast<uint32_t>(vertexBuffer.size() * sizeof(float)));
-        m_vertexArray->DrawArrays(static_cast<uint32_t>(vertexBuffer.size() / 8), Aion::PrimitiveType::Triangles);
+        m_canvas.FlushBatch(texture, vertexBuffer);
     }
 
     void OptionsUI::RenderMenuScreen(int screenWidth, int screenHeight, float pixelW, float pixelH, float cardX0, float cardX1, float cardY0, float cardY1)
@@ -941,11 +886,11 @@ void main()
         };
 
         CreditEntry entries[] = {
-            {"AION ENGINE", "MODULAR C++20 3D ENGINE - OPENGL 3.3 CORE"},
+            {"AION ENGINE", "MODULAR C++20 3D ENGINE - AION SDK 2.0.1"},
             {"3D MODELS & ASSETS", "KENNEY (PLATFORMER KIT, CHARACTERS, FOREST - CC0)"},
             {"AUDIO & SOUND EFFECTS", "KENNEY DIGITAL AUDIO (CC0 1.0 UNIVERSAL)"},
             {"BACKGROUND MUSIC", "'COTTON TOYS' BY SOUNDROLL (UPPBEAT)"},
-            {"THIRD-PARTY LIBRARIES", "GLFW, GLAD, GLM, IMGUI, NLOHMANN JSON, STB"}
+            {"THIRD-PARTY LIBRARIES", "GLFW, GLM, IMGUI, NLOHMANN JSON, MINIAUDIO, STB"}
         };
 
         float startY = cardY1 - 92.0f * pixelH;
@@ -1043,14 +988,7 @@ void main()
 
         EnsureInitialized();
 
-        Aion::RenderState prevState = Aion::RenderCommand::GetCurrentState();
-        Aion::RenderState uiState = prevState;
-        uiState.DepthTest = false;
-        uiState.CullingMode = Aion::CullMode::None;
-        uiState.BlendEnable = true;
-        uiState.SrcBlend = Aion::BlendFactor::SrcAlpha;
-        uiState.DstBlend = Aion::BlendFactor::OneMinusSrcAlpha;
-        Aion::RenderCommand::ApplyState(uiState);
+        m_canvas.BeginRenderState(screenWidth, screenHeight);
 
         float pixelW = 2.0f / static_cast<float>(screenWidth);
         float pixelH = 2.0f / static_cast<float>(screenHeight);
@@ -1098,6 +1036,6 @@ void main()
             RenderCreditsScreen(screenWidth, screenHeight, pixelW, pixelH, cardX0, cardX1, cardY0, cardY1);
         }
 
-        Aion::RenderCommand::ApplyState(prevState);
+        m_canvas.EndRenderState();
     }
 } // namespace BlockJumper

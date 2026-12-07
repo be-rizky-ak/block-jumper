@@ -6,12 +6,11 @@
 #include <vector>
 
 #include "Aion/Math/Vector4.h"
+#include "ui/UICanvas2D.h"
 
 namespace Aion
 {
-    class Shader;
     class Texture;
-    class VertexArray;
 }
 
 namespace BlockJumper
@@ -173,8 +172,7 @@ namespace BlockJumper
 
     private:
         bool m_initialized = false;
-        std::unique_ptr<Aion::Shader> m_shader;
-        std::unique_ptr<Aion::VertexArray> m_vertexArray;
+        UICanvas2D m_canvas;
 
         // Kenney UI Textures
         std::shared_ptr<Aion::Texture> m_texFontAtlas;

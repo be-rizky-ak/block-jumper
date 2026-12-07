@@ -42,7 +42,7 @@ Options:
   -t, -Target <Target>       Build target executable (default: BlockJumper)
   -o, -ExportDir <Dir>      Distribution export directory (default: <build-dir>\export)
   -b, -BuildDir <Dir>       CMake build directory (default: build_web)
-  -s, -SdkPath <Dir>, -SdkDir <Dir>  Path to Aion Web SDK installation (e.g. dist\sdk\Web\AionSDK)
+  -s, -SdkPath <Dir>, -SdkDir <Dir>  Path to unified Aion SDK root (or set AION_SDK_DIR)
   -Clean                    Clean build directory before configuring
   -h, -Help                 Show this help message and exit
 
@@ -316,6 +316,21 @@ $cmakeArgs += "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH"
 
 if ($SdkPath) {
     $cmakeArgs += "-DCMAKE_PREFIX_PATH=$SdkPath"
+    $cookerCandidates = @(
+        (Join-Path $SdkPath "Windows\bin\aion-cooker.exe"),
+        (Join-Path $SdkPath "Linux\bin\aion-cooker"),
+        (Join-Path $SdkPath "..\Windows\bin\aion-cooker.exe"),
+        (Join-Path $SdkPath "bin\aion-cooker.exe"),
+        (Join-Path $SdkPath "bin\aion-cooker")
+    )
+    foreach ($cookerCand in $cookerCandidates) {
+        if (Test-Path $cookerCand) {
+            $resolvedCooker = (Resolve-Path $cookerCand).Path
+            Write-Host "--> Using Asset Cooker: $resolvedCooker" -ForegroundColor Cyan
+            $cmakeArgs += "-DAION_COOKER_EXECUTABLE=$resolvedCooker"
+            break
+        }
+    }
 }
 
 if ($Config -eq "Release" -or $Config -eq "RelWithDebInfo" -or $Config -eq "MinSizeRel") {

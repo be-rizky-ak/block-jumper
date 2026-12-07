@@ -11,8 +11,11 @@
 
 namespace Aion
 {
-    class Shader;
-    class VertexArray;
+    class InstancedMesh;
+    class Material;
+    class Mesh;
+    class Scene;
+    struct InstanceData;
 }
 
 namespace BlockJumper
@@ -20,7 +23,7 @@ namespace BlockJumper
     /**
      * @brief Low-poly block-styled visual effects system for Block Jumper.
      * Manages jump dust puffs, landing bursts, and falling trails with a
-     * fixed preallocated particle pool (zero per-frame dynamic allocations).
+     * fixed preallocated particle pool rendered via Aion::InstancedMesh.
      */
     class VisualEffectsSystem
     {
@@ -43,6 +46,7 @@ namespace BlockJumper
         ~VisualEffectsSystem();
 
         void Initialize();
+        void AttachToScene(Aion::Scene* scene);
         void Shutdown();
 
         void Update(float deltaTime);
@@ -74,14 +78,19 @@ namespace BlockJumper
         void Reset();
 
         size_t GetActiveParticleCount() const;
+        std::shared_ptr<Aion::InstancedMesh> GetInstancedMesh() const { return m_instancedMesh; }
 
     private:
         void EnsureInitialized();
+        void SyncInstances();
 
     private:
         bool m_initialized = false;
-        std::unique_ptr<Aion::Shader> m_shader;
-        std::unique_ptr<Aion::VertexArray> m_vertexArray;
+        Aion::Scene* m_scene = nullptr;
+        std::shared_ptr<Aion::Mesh> m_particleMesh;
+        std::shared_ptr<Aion::Material> m_particleMaterial;
+        std::shared_ptr<Aion::InstancedMesh> m_instancedMesh;
+        std::vector<Aion::InstanceData> m_instanceScratch;
 
         std::array<Particle, MAX_PARTICLES> m_particles{};
         float m_fallStreakTimer = 0.0f;

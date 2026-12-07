@@ -1,11 +1,14 @@
 #include "GameScene.h"
 #include "ResourcePath.h"
 
-#include <filesystem>
+#include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <utility>
 
 #include "Aion/Assets/AssetManager.h"
 #include "Aion/Assets/Image.h"
+#include "Aion/Assets/Mesh.h"
 #include "Aion/Assets/MeshFactory.h"
 #include "Aion/Audio/AudioClip.h"
 #include "Aion/Audio/AudioSystem.h"
@@ -14,15 +17,24 @@
 #include "Aion/Math/Math.h"
 #include "Aion/Math/Quaternion.h"
 #include "Aion/Renderer/Material.h"
+#include "Aion/Renderer/PostProcessConfig.h"
+#include "Aion/Renderer/VisibilityConfig.h"
 #include "Aion/Scene/CameraComponent.h"
 #include "Aion/Scene/MeshRenderer.h"
 #include "Aion/Scene/PerspectiveCamera.h"
 
 namespace BlockJumper
 {
+    namespace
+    {
+        Aion::Vector3 LerpVec3(const Aion::Vector3& a, const Aion::Vector3& b, float t)
+        {
+            return a + (b - a) * t;
+        }
+    } // namespace
     void GameScene::Setup(Aion::Scene* scene, const GameConfig& config, float aspectRatio, Aion::Renderer* renderer)
     {
-        SetupWithPreloaded(scene, config, aspectRatio, renderer, nullptr, nullptr, nullptr);
+        SetupWithPreloaded(scene, config, aspectRatio, renderer, nullptr, nullptr, nullptr, true);
     }
 
     void GameScene::SetupWithPreloaded(
@@ -32,19 +44,29 @@ namespace BlockJumper
         Aion::Renderer* renderer,
         std::shared_ptr<Aion::EnvironmentMap> grassEnvMap,
         std::shared_ptr<Aion::EnvironmentMap> snowEnvMap,
-        std::shared_ptr<Aion::Model> charModel)
+        std::shared_ptr<Aion::Model> charModel,
+        bool spawnAsyncSnowFallback)
     {
         if (!scene)
         {
             return;
         }
 
+        if (m_aliveToken)
+        {
+            *m_aliveToken = false;
+        }
+        m_aliveToken = std::make_shared<bool>(true);
+
+        m_scene = scene;
         m_renderer = renderer;
         m_config = config;
         m_gameState = GameState::Playing;
         m_fallTimer = 0.0f;
 
         std::cout << "[GameScene] Initializing 2.5D Isometric Block Jumper scene..." << std::endl;
+
+        ConfigureRendererPipeline();
 
         // Initialize persistent skybox environment maps
         if (m_renderer)
@@ -63,23 +85,30 @@ namespace BlockJumper
             {
                 m_snowEnvMap = snowEnvMap;
             }
-            else
+            else if (spawnAsyncSnowFallback)
             {
                 std::string snowSkyPath = ResolveAsset(m_config.Rendering.SnowSkyboxPath);
+                auto aliveToken = m_aliveToken;
                 // Asynchronously decode secondary skybox on TaskSystem worker thread
-                Aion::TaskSystem::Run([this, snowSkyPath]() {
+                Aion::TaskSystem::Run([this, aliveToken, snowSkyPath]() {
                     std::cout << "[GameScene] Decoding Snow skybox (4096x2048) asynchronously on TaskSystem worker thread..." << std::endl;
                     auto snowImage = Aion::Image::Load(snowSkyPath, true, false);
-                    Aion::TaskSystem::PostToMainThread([this, snowSkyPath, snowImage]() {
+                    Aion::TaskSystem::PostToMainThread([this, aliveToken, snowSkyPath, snowImage]() {
+                        if (!aliveToken || !*aliveToken || !m_renderer)
+                        {
+                            return;
+                        }
+                        std::shared_ptr<Aion::EnvironmentMap> createdSnowMap;
                         if (snowImage && snowImage->IsValid())
                         {
-                            m_snowEnvMap = Aion::EnvironmentMap::CreateFromImage(snowImage);
+                            createdSnowMap = Aion::EnvironmentMap::CreateFromImage(snowImage);
                             std::cout << "[GameScene] Snow skybox GPU cubemap initialized on main thread via TaskSystem handoff." << std::endl;
                         }
                         else
                         {
-                            m_snowEnvMap = Aion::EnvironmentMap::CreateFromEquirectangular(snowSkyPath);
+                            createdSnowMap = Aion::EnvironmentMap::CreateFromEquirectangular(snowSkyPath);
                         }
+                        SetSnowSkybox(std::move(createdSnowMap));
                     });
                 });
             }
@@ -88,11 +117,15 @@ namespace BlockJumper
             {
                 m_renderer->SetEnvironmentMap(m_grassEnvMap);
                 m_renderer->SetShowSkybox(true);
-                m_renderer->SetIBLEnabled(false);
+                m_renderer->SetIBLEnabled(true);
                 m_currentSkyboxTheme = SkyboxTheme::Grassland;
+                m_activeCubemapTheme = SkyboxTheme::Grassland;
+                m_skyboxBlend = 0.0f;
+                m_targetSkyboxBlend = 0.0f;
+                ApplyEnvironmentBlendState();
                 std::cout << "[GameScene] Initialized persistent Grassland/Forest skybox (skybox-day.png)." << std::endl;
                 std::cout << "[Diagnostics] GPU Texture ID: " << m_grassEnvMap->GetEnvironmentCubemap()
-                          << " | Skybox rendering enabled (ShowSkybox=true, IBL=false)." << std::endl;
+                          << " | Skybox rendering enabled (ShowSkybox=true, IBL=true)." << std::endl;
             }
             else
             {
@@ -226,6 +259,7 @@ namespace BlockJumper
         m_optionsUI.Initialize();
         m_touchControls.Initialize();
         m_vfxSystem.Initialize();
+        m_vfxSystem.AttachToScene(scene);
         m_stageMilestoneTimer = 0.0f;
         m_lastDifficulty = 1;
         m_gameOverDuration = 0.0f;
@@ -398,27 +432,8 @@ namespace BlockJumper
             m_playerController->SetPlatforms(m_levelManager.GetActivePlatforms());
         }
 
-        // 6. Synchronize skybox theme with stage difficulty
-        if (m_renderer)
-        {
-            int diff = m_levelManager.GetCurrentDifficulty();
-            if (diff >= 4 && m_snowEnvMap && m_snowEnvMap->IsValid())
-            {
-                if (m_currentSkyboxTheme != SkyboxTheme::Snow)
-                {
-                    m_renderer->SetEnvironmentMap(m_snowEnvMap);
-                    m_currentSkyboxTheme = SkyboxTheme::Snow;
-                }
-            }
-            else if (diff < 4 && m_grassEnvMap && m_grassEnvMap->IsValid())
-            {
-                if (m_currentSkyboxTheme != SkyboxTheme::Grassland)
-                {
-                    m_renderer->SetEnvironmentMap(m_grassEnvMap);
-                    m_currentSkyboxTheme = SkyboxTheme::Grassland;
-                }
-            }
-        }
+        // 6. Synchronize skybox & lighting theme cleanly with reset stage difficulty
+        SnapEnvironmentToStage(m_levelManager.GetCurrentDifficulty());
 
         std::cout << "[GameScene] Run reset complete. State: Playing. Restored to difficulty ("
                   << m_levelManager.GetDifficultyStageName(m_levelManager.GetCurrentDifficulty())
@@ -539,36 +554,20 @@ namespace BlockJumper
             {
                 m_highestStageReached = currentDiff;
                 m_saveManager.SetCheckpointLevel(m_highestStageReached);
+                m_saveManager.Save();
                 m_gameOverUI.SetLatestStageReached(m_highestStageReached);
             }
 
-            // Synchronize skybox theme with difficulty progression
-            if (m_renderer)
-            {
-                int diff = m_levelManager.GetCurrentDifficulty();
-                if (diff >= 4 && m_currentSkyboxTheme != SkyboxTheme::Snow)
-                {
-                    if (m_snowEnvMap && m_snowEnvMap->IsValid())
-                    {
-                        m_renderer->SetEnvironmentMap(m_snowEnvMap);
-                        m_currentSkyboxTheme = SkyboxTheme::Snow;
-                        std::cout << "[GameScene] Transitioned skybox to Snow/Mountain alpine theme (skybox-morning.png)." << std::endl;
-                    }
-                }
-                else if (diff < 4 && m_currentSkyboxTheme != SkyboxTheme::Grassland)
-                {
-                    if (m_grassEnvMap && m_grassEnvMap->IsValid())
-                    {
-                        m_renderer->SetEnvironmentMap(m_grassEnvMap);
-                        m_currentSkyboxTheme = SkyboxTheme::Grassland;
-                        std::cout << "[GameScene] Restored skybox to Grassland theme (skybox-day.png)." << std::endl;
-                    }
-                }
-            }
+            // Smoothly transition skybox & directional/ambient lighting across stage progression
+            UpdateEnvironmentTransition(deltaTime, m_levelManager.GetCurrentDifficulty());
         }
         // 2. Falling State: Intentional graceful falling transition under natural gravity
         else if (m_gameState == GameState::Falling)
         {
+            if (IsSkyboxTransitioning())
+            {
+                UpdateEnvironmentTransition(deltaTime, m_levelManager.GetCurrentDifficulty());
+            }
             m_fallTimer += deltaTime;
             m_vfxSystem.TriggerFallingStreak(m_player->Transform.Position);
 
@@ -643,8 +642,195 @@ namespace BlockJumper
         }
     }
 
+    void GameScene::ConfigureRendererPipeline()
+    {
+        if (!m_renderer)
+        {
+            return;
+        }
+
+        m_renderer->SetShadowsEnabled(m_config.Rendering.ShadowsEnabled);
+        m_renderer->SetShadowBias(m_config.Rendering.ShadowBiasMax, m_config.Rendering.ShadowBiasMin);
+        m_renderer->SetFrustumCullingEnabled(m_config.Performance.EnableFrustumCulling);
+        m_renderer->SetHierarchicalBatchingEnabled(true);
+
+        Aion::VisibilityConfig visConfig = m_renderer->GetVisibilityConfig();
+        visConfig.EnableFrustumCulling = m_config.Performance.EnableFrustumCulling;
+        visConfig.EnableInstanceOcclusionCulling = false;
+        m_renderer->SetVisibilityConfig(visConfig);
+
+        Aion::PostProcessingConfig postConfig{};
+        postConfig.Enabled = m_config.Rendering.EnablePostProcessing;
+        postConfig.PreferHDR = m_config.Rendering.PreferHDR;
+        postConfig.ToneMapping.Enabled = true;
+        postConfig.ToneMapping.Operator = Aion::ToneMappingOperator::ACES;
+        postConfig.ToneMapping.Exposure = m_config.Rendering.Exposure;
+        postConfig.ToneMapping.ColorSpace = Aion::OutputColorSpace::SRGB;
+        postConfig.Bloom.Enabled = m_config.Rendering.EnableBloom;
+        postConfig.Bloom.Threshold = m_config.Rendering.BloomThreshold;
+        postConfig.Bloom.SoftKnee = m_config.Rendering.BloomSoftKnee;
+        postConfig.Bloom.Intensity = m_config.Rendering.BloomIntensity;
+        postConfig.Bloom.FilterRadius = m_config.Rendering.BloomFilterRadius;
+        postConfig.Bloom.MaxMipLevels = m_config.Rendering.BloomMaxMipLevels;
+        postConfig.SSAO.Enabled = m_config.Rendering.EnableSSAO;
+        postConfig.Validate();
+        m_renderer->SetPostProcessingConfig(postConfig);
+    }
+
+    void GameScene::SetSnowSkybox(std::shared_ptr<Aion::EnvironmentMap> snowEnvMap)
+    {
+        m_snowEnvMap = std::move(snowEnvMap);
+        if (m_renderer && m_snowEnvMap && m_snowEnvMap->IsValid())
+        {
+            ApplyEnvironmentBlendState();
+        }
+    }
+
+    void GameScene::SnapEnvironmentToStage(int difficulty)
+    {
+        if (!m_renderer)
+        {
+            return;
+        }
+
+        const bool wantSnow = (difficulty >= 4 && m_snowEnvMap && m_snowEnvMap->IsValid());
+        m_targetSkyboxBlend = wantSnow ? 1.0f : 0.0f;
+        m_skyboxBlend = m_targetSkyboxBlend;
+        m_currentSkyboxTheme = wantSnow ? SkyboxTheme::Snow : SkyboxTheme::Grassland;
+        ApplyEnvironmentBlendState();
+    }
+
+    void GameScene::UpdateEnvironmentTransition(float deltaTime, int difficulty)
+    {
+        if (!m_renderer)
+        {
+            return;
+        }
+
+        const bool snowReady = (m_snowEnvMap && m_snowEnvMap->IsValid());
+        const bool wantSnow = (difficulty >= 4 && snowReady);
+        const SkyboxTheme desiredTheme = wantSnow ? SkyboxTheme::Snow : SkyboxTheme::Grassland;
+
+        if (desiredTheme != m_currentSkyboxTheme)
+        {
+            m_currentSkyboxTheme = desiredTheme;
+            m_targetSkyboxBlend = wantSnow ? 1.0f : 0.0f;
+            std::cout << "[GameScene] Starting smooth skybox & lighting transition toward "
+                      << (wantSnow ? "Snow/Mountain alpine theme (skybox-morning.png)" : "Grassland theme (skybox-day.png)")
+                      << " over " << m_config.Rendering.SkyboxTransitionDuration << "s." << std::endl;
+        }
+        else
+        {
+            m_targetSkyboxBlend = wantSnow ? 1.0f : 0.0f;
+        }
+
+        const float duration = std::max(0.05f, m_config.Rendering.SkyboxTransitionDuration);
+        const float step = std::max(0.0f, deltaTime) / duration;
+        if (std::abs(m_targetSkyboxBlend - m_skyboxBlend) <= step)
+        {
+            const bool wasTransitioning = IsSkyboxTransitioning();
+            m_skyboxBlend = m_targetSkyboxBlend;
+            if (wasTransitioning)
+            {
+                std::cout << "[GameScene] Completed smooth skybox & lighting transition (blend="
+                          << m_skyboxBlend << ")." << std::endl;
+            }
+        }
+        else if (m_skyboxBlend < m_targetSkyboxBlend)
+        {
+            m_skyboxBlend = std::min(1.0f, m_skyboxBlend + step);
+        }
+        else if (m_skyboxBlend > m_targetSkyboxBlend)
+        {
+            m_skyboxBlend = std::max(0.0f, m_skyboxBlend - step);
+        }
+
+        ApplyEnvironmentBlendState();
+    }
+
+    void GameScene::ApplyEnvironmentBlendState()
+    {
+        if (!m_renderer)
+        {
+            return;
+        }
+
+        const float t = std::clamp(m_skyboxBlend, 0.0f, 1.0f);
+        const float smoothT = (t <= 0.0005f)
+            ? 0.0f
+            : ((t >= 0.9995f) ? 1.0f : (t * t * (3.0f - 2.0f * t)));
+
+        // Synchronize directional sunlight direction, color, and sky ambient illumination smoothly
+        const Aion::Vector3 lightDir = LerpVec3(
+            m_config.Rendering.LightDirection.Normalized(),
+            m_config.Rendering.SnowLightDirection.Normalized(),
+            smoothT).Normalized();
+        const Aion::Vector3 lightColor = LerpVec3(
+            m_config.Rendering.LightColor,
+            m_config.Rendering.SnowLightColor,
+            smoothT);
+        const Aion::Vector3 ambientColor = LerpVec3(
+            m_config.Rendering.AmbientColor,
+            m_config.Rendering.SnowAmbientColor,
+            smoothT);
+
+        m_renderer->SetLightDirection(lightDir);
+        m_renderer->SetLightColor(lightColor);
+        m_renderer->SetAmbientColor(ambientColor);
+
+        const bool grassValid = (m_grassEnvMap && m_grassEnvMap->IsValid());
+        const bool snowValid = (m_snowEnvMap && m_snowEnvMap->IsValid());
+        if (smoothT <= 0.0005f)
+        {
+            if (grassValid && (m_activeCubemapTheme != SkyboxTheme::Grassland || m_renderer->IsEnvironmentTransitionActive()))
+            {
+                m_renderer->SetEnvironmentMap(m_grassEnvMap);
+                m_activeCubemapTheme = SkyboxTheme::Grassland;
+            }
+            return;
+        }
+
+        if (smoothT >= 0.9995f)
+        {
+            if (snowValid && (m_activeCubemapTheme != SkyboxTheme::Snow || m_renderer->IsEnvironmentTransitionActive()))
+            {
+                m_renderer->SetEnvironmentMap(m_snowEnvMap);
+                m_activeCubemapTheme = SkyboxTheme::Snow;
+            }
+            return;
+        }
+
+        if (grassValid && snowValid)
+        {
+            m_renderer->SetEnvironmentTransition(m_grassEnvMap, m_snowEnvMap, smoothT);
+            m_activeCubemapTheme = (smoothT >= 0.5f) ? SkyboxTheme::Snow : SkyboxTheme::Grassland;
+            return;
+        }
+
+        if (grassValid && m_activeCubemapTheme != SkyboxTheme::Grassland)
+        {
+            m_renderer->SetEnvironmentMap(m_grassEnvMap);
+            m_activeCubemapTheme = SkyboxTheme::Grassland;
+        }
+        else if (snowValid && smoothT >= 0.5f && m_activeCubemapTheme != SkyboxTheme::Snow)
+        {
+            m_renderer->SetEnvironmentMap(m_snowEnvMap);
+            m_activeCubemapTheme = SkyboxTheme::Snow;
+        }
+    }
+
     void GameScene::Shutdown()
     {
+        if (m_aliveToken)
+        {
+            *m_aliveToken = false;
+            m_aliveToken.reset();
+        }
+        if (m_renderer)
+        {
+            m_renderer->SetEnvironmentMap(nullptr);
+        }
+
         m_jumpClip.reset();
         m_gameOverClip.reset();
         m_retryClip.reset();
@@ -654,11 +840,13 @@ namespace BlockJumper
         m_gameOverUI.Shutdown();
         m_optionsUI.Shutdown();
         m_vfxSystem.Shutdown();
+        m_levelManager.Shutdown();
         m_grassEnvMap.reset();
         m_snowEnvMap.reset();
         m_player.reset();
         m_mainPlatform.reset();
         m_cameraObject.reset();
+        m_scene = nullptr;
         m_renderer = nullptr;
     }
 } // namespace BlockJumper

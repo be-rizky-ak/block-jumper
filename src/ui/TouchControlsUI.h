@@ -6,12 +6,11 @@
 
 #include "Aion/Math/Vector2.h"
 #include "Aion/Math/Vector4.h"
+#include "ui/UICanvas2D.h"
 
 namespace Aion
 {
-    class Shader;
     class Texture;
-    class VertexArray;
 }
 
 namespace BlockJumper
@@ -169,8 +168,7 @@ namespace BlockJumper
         bool m_prevMouseLeft = false;
 
         // Rendering resources
-        std::unique_ptr<Aion::Shader> m_shader;
-        std::unique_ptr<Aion::VertexArray> m_vertexArray;
+        UICanvas2D m_canvas;
 
         std::shared_ptr<Aion::Texture> m_texJoyBase;
         std::shared_ptr<Aion::Texture> m_texJoyKnob;

@@ -38,7 +38,13 @@ namespace BlockJumper
     {
     public:
         GameScene() = default;
-        ~GameScene() = default;
+        ~GameScene()
+        {
+            if (m_aliveToken)
+            {
+                *m_aliveToken = false;
+            }
+        }
 
         /**
          * @brief Builds and populates the scene with player, multi-directional platforms, and isometric camera.
@@ -55,7 +61,8 @@ namespace BlockJumper
             Aion::Renderer* renderer,
             std::shared_ptr<Aion::EnvironmentMap> grassEnvMap,
             std::shared_ptr<Aion::EnvironmentMap> snowEnvMap = nullptr,
-            std::shared_ptr<Aion::Model> charModel = nullptr);
+            std::shared_ptr<Aion::Model> charModel = nullptr,
+            bool spawnAsyncSnowFallback = true);
 
         /**
          * @brief Cleans up GPU and scene resources.
@@ -125,8 +132,13 @@ namespace BlockJumper
         bool IsNewRecord() const { return m_isNewRecord; }
 
         SkyboxTheme GetCurrentSkyboxTheme() const { return m_currentSkyboxTheme; }
+        SkyboxTheme GetActiveCubemapTheme() const { return m_activeCubemapTheme; }
+        float GetSkyboxBlendFactor() const { return m_skyboxBlend; }
+        float GetTargetSkyboxBlendFactor() const { return m_targetSkyboxBlend; }
+        bool IsSkyboxTransitioning() const { return m_skyboxBlend > 0.0005f && m_skyboxBlend < 0.9995f; }
         std::shared_ptr<Aion::EnvironmentMap> GetGrasslandSkybox() const { return m_grassEnvMap; }
         std::shared_ptr<Aion::EnvironmentMap> GetSnowSkybox() const { return m_snowEnvMap; }
+        void SetSnowSkybox(std::shared_ptr<Aion::EnvironmentMap> snowEnvMap);
 
         std::shared_ptr<Aion::AudioClip> GetJumpClip() const { return m_jumpClip; }
         std::shared_ptr<Aion::AudioClip> GetGameOverClip() const { return m_gameOverClip; }
@@ -134,6 +146,12 @@ namespace BlockJumper
         bool WasGameOverSoundPlayed() const { return m_gameOverSoundPlayed; }
 
     private:
+        void ConfigureRendererPipeline();
+        void SnapEnvironmentToStage(int difficulty);
+        void UpdateEnvironmentTransition(float deltaTime, int difficulty);
+        void ApplyEnvironmentBlendState();
+
+        Aion::Scene* m_scene = nullptr;
         std::shared_ptr<Aion::Object3D> m_player;
         std::shared_ptr<Aion::Object3D> m_mainPlatform;
         LevelManager m_levelManager;
@@ -144,9 +162,13 @@ namespace BlockJumper
         FollowCamera* m_followCamera = nullptr;
 
         Aion::Renderer* m_renderer = nullptr;
+        std::shared_ptr<bool> m_aliveToken;
         std::shared_ptr<Aion::EnvironmentMap> m_grassEnvMap;
         std::shared_ptr<Aion::EnvironmentMap> m_snowEnvMap;
+        float m_skyboxBlend = 0.0f;
+        float m_targetSkyboxBlend = 0.0f;
         SkyboxTheme m_currentSkyboxTheme = SkyboxTheme::None;
+        SkyboxTheme m_activeCubemapTheme = SkyboxTheme::None;
 
         GameState m_gameState = GameState::Playing;
         GameOverUI m_gameOverUI;

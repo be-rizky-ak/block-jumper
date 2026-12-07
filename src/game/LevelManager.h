@@ -6,7 +6,10 @@
 #include <vector>
 
 #include "Aion/Assets/Mesh.h"
+#include "Aion/Assets/Model.h"
+#include "Aion/Math/Matrix4.h"
 #include "Aion/Math/Vector3.h"
+#include "Aion/Scene/InstancedMesh.h"
 #include "Aion/Scene/Object3D.h"
 #include "Aion/Scene/Scene.h"
 #include "game/GameConfig.h"
@@ -21,7 +24,7 @@ namespace BlockJumper
         float BaseDepth = 1.0f;
         float BaseHeight = 1.0f;
         bool CanRotateY = false;
-        std::string Name;
+        const char* Name = "";
     };
 
     /**
@@ -65,6 +68,11 @@ namespace BlockJumper
             std::shared_ptr<Aion::Mesh> sharedCubeMesh);
 
         /**
+         * @brief Releases instanced batches and active segment references cleanly.
+         */
+        void Shutdown();
+
+        /**
          * @brief Evaluates player position, updates internal forward progress and current segment index,
          * dynamically spawns upcoming segments ahead, and recycles distant segments behind.
          *
@@ -80,6 +88,10 @@ namespace BlockJumper
         size_t GetActiveSegmentsCount() const { return m_activeSegments.size(); }
         size_t GetActiveSceneObjectsCount() const;
         size_t GetActiveDecorationObjectsCount() const;
+        size_t GetActiveInstancedBatchCount() const;
+        size_t GetTotalInstancedBatchCount() const { return m_decorBatches.size(); }
+        size_t GetActiveInstancedDecorationCount() const;
+        std::shared_ptr<Aion::InstancedMesh> GetDecorBatchObject(size_t batchIndex) const;
 
         const std::vector<PlatformBox>& GetActivePlatforms() const { return m_activePlatforms; }
         const std::deque<std::shared_ptr<LevelSegment>>& GetActiveSegments() const { return m_activeSegments; }
@@ -108,10 +120,14 @@ namespace BlockJumper
 
         // Difficulty Progression Telemetry & Validation
         int GetCurrentDifficulty() const;
+        int CalculateDifficultyForSegment(int segmentIndex) const;
         int GetCompletedSegments() const { return m_currentSegmentIndex; }
         size_t GetPatternCount() const { return m_patterns.size(); }
         const char* GetDifficultyStageName(int difficulty) const;
         bool ValidatePatternTraversal(const SegmentPattern& pattern, const Aion::Vector3& prevExitPoint) const;
+
+        void SetRandomSeed(uint32_t seed);
+        uint32_t GetRandomSeed() const { return m_randomSeed; }
 
         // Moving platforms & dynamic hazards simulation
         void UpdateMovingObjects(float deltaTime, const Aion::Vector3& playerPos, Aion::Vector3& carriedDelta);
@@ -137,7 +153,7 @@ namespace BlockJumper
             const PlatformBox& plat,
             int difficulty);
         std::shared_ptr<Aion::Object3D> CreatePlatformObject(
-            const PlatformBox& plat,
+            PlatformBox& plat,
             int difficulty,
             const std::string& objName);
         void CreatePlatformDecorations(
@@ -151,6 +167,7 @@ namespace BlockJumper
             int difficulty,
             const Aion::Vector3& entryPoint,
             const Aion::Vector3& exitPoint,
+            const std::vector<PlatformBox>& currentSegmentPlatforms,
             std::vector<std::shared_ptr<Aion::Object3D>>& decorObjs);
         void SpawnFloatingIsland(
             const Aion::Vector3& centerPos,
@@ -166,6 +183,22 @@ namespace BlockJumper
             float scale = 1.0f,
             float rotYDegrees = 0.0f,
             const std::string& name = "Decor");
+
+        struct DecorInstancedBatch
+        {
+            Aion::Mesh* MeshKey = nullptr;
+            Aion::Material* MaterialKey = nullptr;
+            std::shared_ptr<Aion::InstancedMesh> BatchObject;
+        };
+
+        size_t GetOrCreateDecorBatch(
+            const std::shared_ptr<Aion::Mesh>& mesh,
+            const std::shared_ptr<Aion::Material>& material);
+        void AppendModelNodeInstances(
+            const std::shared_ptr<Aion::ModelNode>& node,
+            const Aion::Matrix4& parentWorldMatrix,
+            std::vector<DecorInstanceRef>& outRefs);
+        void ClearInstancedDecorations(bool detachFromScene);
 
     private:
         Aion::Scene* m_scene = nullptr;
@@ -255,6 +288,10 @@ namespace BlockJumper
 
         Checkpoint m_currentCheckpoint;
 
+        std::vector<DecorInstancedBatch> m_decorBatches;
+        std::vector<DecorInstanceRef>* m_activeSegmentDecorRefs = nullptr;
+
+        uint32_t m_randomSeed = 1337;
         std::mt19937 m_rng{1337};
     };
 } // namespace BlockJumper

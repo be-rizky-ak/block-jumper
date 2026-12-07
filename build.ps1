@@ -162,6 +162,20 @@ if ($PSVersionTable.Platform -eq "Win32NT" -or $env:OS -like "*Windows*") {
 }
 if ($SdkPath) {
     $CMakeArgs += "-DCMAKE_PREFIX_PATH=$SdkPath"
+    $cookerCandidates = @(
+        (Join-Path $SdkPath "Windows\bin\aion-cooker.exe"),
+        (Join-Path $SdkPath "Linux\bin\aion-cooker"),
+        (Join-Path $SdkPath "bin\aion-cooker.exe"),
+        (Join-Path $SdkPath "bin\aion-cooker")
+    )
+    foreach ($cookerCand in $cookerCandidates) {
+        if (Test-Path $cookerCand) {
+            $resolvedCooker = (Resolve-Path $cookerCand).Path
+            Write-Host "[BUILD] Using Asset Cooker: $resolvedCooker" -ForegroundColor Cyan
+            $CMakeArgs += "-DAION_COOKER_EXECUTABLE=$resolvedCooker"
+            break
+        }
+    }
 }
 $CMakeArgs += "-DCMAKE_BUILD_TYPE=$BuildConfig"
 if ($BuildConfig -eq "Release" -or $BuildConfig -eq "RelWithDebInfo" -or $BuildConfig -eq "MinSizeRel") {

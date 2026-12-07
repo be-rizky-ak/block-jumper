@@ -10,11 +10,8 @@
 #include "Aion/Core/Input.h"
 #include "Aion/Core/KeyCodes.h"
 #include "Aion/Core/MouseCodes.h"
-#include "Aion/Renderer/RenderCommand.h"
-#include "Aion/Renderer/Shader.h"
 #include "Aion/Renderer/Texture.h"
 #include "Aion/Renderer/TextureLibrary.h"
-#include "Aion/Renderer/VertexArray.h"
 #include "Aion/Assets/SVGImporter.h"
 #include "ui/KenneyFontAtlas.h"
 #include "game/ResourcePath.h"
@@ -27,44 +24,6 @@ namespace BlockJumper
         {
             return ResolveAsset(path);
         }
-
-        const char* s_UIVertexShader = R"(#version 330 core
-layout(location = 0) in vec2 aPos;
-layout(location = 1) in vec2 aTexCoord;
-layout(location = 2) in vec4 aColor;
-
-out vec2 vTexCoord;
-out vec4 vColor;
-
-void main()
-{
-    gl_Position = vec4(aPos, 0.0, 1.0);
-    vTexCoord = aTexCoord;
-    vColor = aColor;
-}
-)";
-
-        const char* s_UIFragmentShader = R"(#version 330 core
-in vec2 vTexCoord;
-in vec4 vColor;
-out vec4 FragColor;
-
-uniform sampler2D uTexture;
-uniform int uUseTexture;
-
-void main()
-{
-    if (uUseTexture == 1)
-    {
-        vec4 texColor = texture(uTexture, vTexCoord);
-        FragColor = texColor * vColor;
-    }
-    else
-    {
-        FragColor = vColor;
-    }
-}
-)";
     } // namespace
 
     GameOverUI::GameOverUI() = default;
@@ -77,13 +36,13 @@ void main()
     std::shared_ptr<Aion::Texture> GameOverUI::LoadTexture(const std::string& relativePath)
     {
         std::string resolved = ResolveUIPath(relativePath);
-        return Aion::TextureLibrary::Load(resolved);
+        return UICanvas2D::LoadTexture(resolved);
     }
 
     std::shared_ptr<Aion::Texture> GameOverUI::LoadSVGTexture(const std::string& relativePath, int targetWidth, int targetHeight)
     {
         std::string resolved = ResolveUIPath(relativePath);
-        return Aion::TextureLibrary::LoadSVG(resolved, targetWidth, targetHeight);
+        return UICanvas2D::LoadSVGTexture(resolved, targetWidth, targetHeight);
     }
 
     void GameOverUI::Initialize()
@@ -93,10 +52,7 @@ void main()
             return;
         }
 
-        m_shader = std::make_unique<Aion::Shader>(s_UIVertexShader, s_UIFragmentShader);
-        m_vertexArray = std::make_unique<Aion::VertexArray>();
-        m_vertexArray->SetLayout({2, 2, 4});
-
+        m_canvas.Initialize();
         m_texWhiteFallback = Aion::TextureLibrary::GetWhiteTexture();
 
         // Load font atlas texture (Kenney Future font atlas remains pre-rendered PNG)
@@ -151,8 +107,7 @@ void main()
 
         Aion::SVGImporter::ClearCache();
 
-        m_vertexArray.reset();
-        m_shader.reset();
+        m_canvas.Shutdown();
 
         m_initialized = false;
     }
@@ -306,26 +261,7 @@ void main()
 
     void GameOverUI::FlushBatch(const std::shared_ptr<Aion::Texture>& texture, const std::vector<float>& vertexBuffer)
     {
-        if (vertexBuffer.empty() || !m_shader || !m_vertexArray)
-        {
-            return;
-        }
-
-        m_shader->Use();
-
-        if (texture)
-        {
-            texture->Bind(0);
-            m_shader->SetInt("uTexture", 0);
-            m_shader->SetInt("uUseTexture", 1);
-        }
-        else
-        {
-            m_shader->SetInt("uUseTexture", 0);
-        }
-
-        m_vertexArray->SetDynamicVertexBuffer(vertexBuffer.data(), static_cast<uint32_t>(vertexBuffer.size() * sizeof(float)));
-        m_vertexArray->DrawArrays(static_cast<uint32_t>(vertexBuffer.size() / 8), Aion::PrimitiveType::Triangles);
+        m_canvas.FlushBatch(texture, vertexBuffer);
     }
 
     bool GameOverUI::IsMouseOverButton(float mouseX, float mouseY, int screenWidth, int screenHeight) const
@@ -502,14 +438,7 @@ void main()
 
         EnsureInitialized();
 
-        Aion::RenderState prevState = Aion::RenderCommand::GetCurrentState();
-        Aion::RenderState uiState = prevState;
-        uiState.DepthTest = false;
-        uiState.CullingMode = Aion::CullMode::None;
-        uiState.BlendEnable = true;
-        uiState.SrcBlend = Aion::BlendFactor::SrcAlpha;
-        uiState.DstBlend = Aion::BlendFactor::OneMinusSrcAlpha;
-        Aion::RenderCommand::ApplyState(uiState);
+        m_canvas.BeginRenderState(screenWidth, screenHeight);
 
         float pixelW = 2.0f / static_cast<float>(screenWidth);
         float pixelH = 2.0f / static_cast<float>(screenHeight);
@@ -596,7 +525,7 @@ void main()
 
         FlushBatch(m_texFontAtlas, fontVerts);
 
-        Aion::RenderCommand::ApplyState(prevState);
+        m_canvas.EndRenderState();
     }
 
     void GameOverUI::RenderHUD(
@@ -615,14 +544,7 @@ void main()
 
         EnsureInitialized();
 
-        Aion::RenderState prevState = Aion::RenderCommand::GetCurrentState();
-        Aion::RenderState uiState = prevState;
-        uiState.DepthTest = false;
-        uiState.CullingMode = Aion::CullMode::None;
-        uiState.BlendEnable = true;
-        uiState.SrcBlend = Aion::BlendFactor::SrcAlpha;
-        uiState.DstBlend = Aion::BlendFactor::OneMinusSrcAlpha;
-        Aion::RenderCommand::ApplyState(uiState);
+        m_canvas.BeginRenderState(screenWidth, screenHeight);
 
         float pixelW = 2.0f / static_cast<float>(screenWidth);
         float pixelH = 2.0f / static_cast<float>(screenHeight);
@@ -792,7 +714,7 @@ void main()
                          optFontVerts, screenWidth, screenHeight, 1.5f * pixelW);
         FlushBatch(m_texFontAtlas, optFontVerts);
 
-        Aion::RenderCommand::ApplyState(prevState);
+        m_canvas.EndRenderState();
     }
 
     void GameOverUI::RenderGameOver(
@@ -818,14 +740,7 @@ void main()
         // Smooth alpha fade-in transition (fully visible if duration <= 0, with minimum floor to prevent invisible UI)
         float alpha = (gameOverDuration <= 0.0f) ? 1.0f : std::min(1.0f, std::max(0.4f, gameOverDuration * 4.0f));
 
-        Aion::RenderState prevState = Aion::RenderCommand::GetCurrentState();
-        Aion::RenderState uiState = prevState;
-        uiState.DepthTest = false;
-        uiState.CullingMode = Aion::CullMode::None;
-        uiState.BlendEnable = true;
-        uiState.SrcBlend = Aion::BlendFactor::SrcAlpha;
-        uiState.DstBlend = Aion::BlendFactor::OneMinusSrcAlpha;
-        Aion::RenderCommand::ApplyState(uiState);
+        m_canvas.BeginRenderState(screenWidth, screenHeight);
 
         float pixelW = 2.0f / static_cast<float>(screenWidth);
         float pixelH = 2.0f / static_cast<float>(screenHeight);
@@ -1191,7 +1106,7 @@ void main()
 
         FlushBatch(m_texFontAtlas, fontVerts);
 
-        Aion::RenderCommand::ApplyState(prevState);
+        m_canvas.EndRenderState();
     }
 
     void GameOverUI::Render(

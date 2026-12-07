@@ -7,11 +7,8 @@
 #include <string>
 #include <vector>
 
-#include "Aion/Renderer/RenderCommand.h"
-#include "Aion/Renderer/Shader.h"
 #include "Aion/Renderer/Texture.h"
 #include "Aion/Renderer/TextureLibrary.h"
-#include "Aion/Renderer/VertexArray.h"
 #include "ui/KenneyFontAtlas.h"
 #include "game/ResourcePath.h"
 
@@ -23,44 +20,6 @@ namespace BlockJumper
         {
             return ResolveAsset(path);
         }
-
-        const char* s_LoadingVertexShader = R"(#version 330 core
-layout(location = 0) in vec2 aPos;
-layout(location = 1) in vec2 aTexCoord;
-layout(location = 2) in vec4 aColor;
-
-out vec2 vTexCoord;
-out vec4 vColor;
-
-void main()
-{
-    gl_Position = vec4(aPos, 0.0, 1.0);
-    vTexCoord = aTexCoord;
-    vColor = aColor;
-}
-)";
-
-        const char* s_LoadingFragmentShader = R"(#version 330 core
-in vec2 vTexCoord;
-in vec4 vColor;
-out vec4 FragColor;
-
-uniform sampler2D uTexture;
-uniform int uUseTexture;
-
-void main()
-{
-    if (uUseTexture == 1)
-    {
-        vec4 tex = texture(uTexture, vTexCoord);
-        FragColor = tex * vColor;
-    }
-    else
-    {
-        FragColor = vColor;
-    }
-}
-)";
     } // namespace
 
     LoadingScreen::LoadingScreen() = default;
@@ -77,14 +36,11 @@ void main()
             return;
         }
 
-        m_shader = std::make_unique<Aion::Shader>(s_LoadingVertexShader, s_LoadingFragmentShader);
-        m_vertexArray = std::make_unique<Aion::VertexArray>();
-        m_vertexArray->SetLayout({2, 2, 4});
-
+        m_canvas.Initialize();
         m_texWhiteFallback = Aion::TextureLibrary::GetWhiteTexture();
 
         std::string fontPath = ResolvePath("assets/textures/kenney_ui-pack/png/kenney_future_atlas.png");
-        m_texFontAtlas = Aion::TextureLibrary::Load(fontPath);
+        m_texFontAtlas = UICanvas2D::LoadTexture(fontPath);
 
         m_initialized = true;
         std::cout << "[LoadingScreen] Initialized dedicated startup loading screen presentation layer." << std::endl;
@@ -99,8 +55,7 @@ void main()
 
         m_texFontAtlas.reset();
         m_texWhiteFallback.reset();
-        m_vertexArray.reset();
-        m_shader.reset();
+        m_canvas.Shutdown();
 
         m_initialized = false;
     }
@@ -218,30 +173,7 @@ void main()
         const std::shared_ptr<Aion::Texture>& texture,
         const std::vector<float>& vertexBuffer)
     {
-        if (vertexBuffer.empty() || !m_shader || !m_vertexArray)
-        {
-            return;
-        }
-
-        m_shader->Use();
-
-        if (texture)
-        {
-            texture->Bind(0);
-            m_shader->SetInt("uTexture", 0);
-            m_shader->SetInt("uUseTexture", 1);
-        }
-        else
-        {
-            m_shader->SetInt("uUseTexture", 0);
-        }
-
-        m_vertexArray->SetDynamicVertexBuffer(
-            vertexBuffer.data(),
-            static_cast<uint32_t>(vertexBuffer.size() * sizeof(float)));
-        m_vertexArray->DrawArrays(
-            static_cast<uint32_t>(vertexBuffer.size() / 8),
-            Aion::PrimitiveType::Triangles);
+        m_canvas.FlushBatch(texture, vertexBuffer);
     }
 
     void LoadingScreen::Render(
@@ -263,14 +195,7 @@ void main()
         m_indeterminateTime += deltaTime;
         float clampedAlpha = std::clamp(alpha, 0.0f, 1.0f);
 
-        Aion::RenderState prevState = Aion::RenderCommand::GetCurrentState();
-        Aion::RenderState uiState = prevState;
-        uiState.DepthTest = false;
-        uiState.CullingMode = Aion::CullMode::None;
-        uiState.BlendEnable = true;
-        uiState.SrcBlend = Aion::BlendFactor::SrcAlpha;
-        uiState.DstBlend = Aion::BlendFactor::OneMinusSrcAlpha;
-        Aion::RenderCommand::ApplyState(uiState);
+        m_canvas.BeginRenderState(screenWidth, screenHeight);
 
         float pixelW = 2.0f / static_cast<float>(screenWidth);
         float pixelH = 2.0f / static_cast<float>(screenHeight);
@@ -509,6 +434,6 @@ void main()
 
         FlushBatch(m_texFontAtlas ? m_texFontAtlas : m_texWhiteFallback, fontVerts);
 
-        Aion::RenderCommand::ApplyState(prevState);
+        m_canvas.EndRenderState();
     }
 } // namespace BlockJumper

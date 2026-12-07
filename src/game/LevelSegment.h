@@ -7,11 +7,21 @@
 
 #include "Aion/Math/AABB.h"
 #include "Aion/Math/Vector3.h"
+#include "Aion/Scene/InstancedMesh.h"
 #include "Aion/Scene/Object3D.h"
 #include "game/GameConfig.h"
 
 namespace BlockJumper
 {
+    /**
+     * @brief Handle reference to a single instanced primitive inside a shared LevelManager batch.
+     */
+    struct DecorInstanceRef
+    {
+        size_t BatchIndex = 0;
+        Aion::InstanceHandle Handle = 0;
+    };
+
     /**
      * @brief Blueprint pattern template used to instantiate course segments.
      */
@@ -41,7 +51,8 @@ namespace BlockJumper
             const Aion::Vector3& worldExitPoint,
             std::vector<PlatformBox> worldPlatforms,
             std::vector<std::shared_ptr<Aion::Object3D>> sceneObjects,
-            std::vector<std::shared_ptr<Aion::Object3D>> decorObjects = {})
+            std::vector<std::shared_ptr<Aion::Object3D>> decorObjects = {},
+            std::vector<DecorInstanceRef> decorInstanceRefs = {})
             : m_index(index),
               m_name(std::move(name)),
               m_difficulty(difficulty),
@@ -49,7 +60,8 @@ namespace BlockJumper
               m_worldExitPoint(worldExitPoint),
               m_worldPlatforms(std::move(worldPlatforms)),
               m_sceneObjects(std::move(sceneObjects)),
-              m_decorObjects(std::move(decorObjects))
+              m_decorObjects(std::move(decorObjects)),
+              m_decorInstanceRefs(std::move(decorInstanceRefs))
         {
             ComputeBounds();
         }
@@ -63,6 +75,8 @@ namespace BlockJumper
         std::vector<PlatformBox>& GetPlatformsMutable() { return m_worldPlatforms; }
         const std::vector<std::shared_ptr<Aion::Object3D>>& GetSceneObjects() const { return m_sceneObjects; }
         const std::vector<std::shared_ptr<Aion::Object3D>>& GetDecorationObjects() const { return m_decorObjects; }
+        const std::vector<DecorInstanceRef>& GetDecorationInstanceRefs() const { return m_decorInstanceRefs; }
+        void ClearDecorationInstanceRefs() { m_decorInstanceRefs.clear(); }
         const Aion::AABB& GetBounds() const { return m_worldBounds; }
 
         float GetLength() const
@@ -179,6 +193,7 @@ namespace BlockJumper
         std::vector<PlatformBox> m_worldPlatforms;
         std::vector<std::shared_ptr<Aion::Object3D>> m_sceneObjects;
         std::vector<std::shared_ptr<Aion::Object3D>> m_decorObjects;
+        std::vector<DecorInstanceRef> m_decorInstanceRefs;
         Aion::AABB m_worldBounds;
     };
 } // namespace BlockJumper

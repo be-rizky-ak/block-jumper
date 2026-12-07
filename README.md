@@ -1,30 +1,31 @@
-# Block Jumper (Isometric 2.5D Showcase)
+# Block Jumper (Isometric 2.5D Showcase — Aion SDK 2.0.1)
 
-**Block Jumper** is an official showcase example for the **Aion Engine SDK**, demonstrating how to build a complete, polished 2.5D isometric arcade platformer with procedural endless course generation, dynamic multi-tier difficulty scaling, responsive camera-relative kinematics, animated 3D character controller, panoramic equirectangular skyboxes, Kenney vector UI, spatial audio integration, and persistent settings.
+**Block Jumper** is an official standalone showcase game built on **Aion Engine SDK 2.0.1**, demonstrating a complete 2.5D isometric arcade platformer with multi-backend RHI rendering (**Vulkan**, **OpenGL**, and **WebGL 2**), offline `.aionpkg` asset cooking (`aion-cooker`), `InstancedMesh` environment batching, dual-cubemap `SetEnvironmentTransition` skybox and IBL crossfades, post-tone-mapping `Renderer2D` vector UI, HDR `ACES` + `Bloom` post-processing, 10-stage procedural course progression, 3D skeletal character animation, spatial audio mixing, and persistent cross-session save data (`Aion::FileSystem`).
 
 ---
 
-## Showcase Overview & Architecture
+## Showcase Overview & Aion SDK 2.0.1 Features
 
-Block Jumper demonstrates the core subsystems and design patterns of the Aion Engine SDK:
-- **Application & Lifecycle:** Managed initialization, fixed-timestep simulation loop, event dispatch, and graceful shutdown via `Aion::Application`.
-- **Startup Reliability & OpenGL Validation:** Validates window creation, checks OpenGL 3.3 Core Profile compliance, and provides actionable diagnostics on startup failures.
-- **Resource Discovery & Portability:** Centralized, deterministic resource discovery (`ResourcePath`) that functions seamlessly across development workspaces, packaged installs, and arbitrary working directories.
-- **Scene Graph & Transforms:** Hierarchical scene management, entity transforms, and model instantiation with `Aion::Scene` and `Aion::Entity`.
-- **Elevated Isometric Camera:** Fixed diagonal viewing angle (pitch ~-35.264°, yaw 45°) with smooth player-following damping (`FollowCamera`).
-- **Rendering & PBR Shading:** 3-tone directional sunlight balancing direct and ambient lighting, stabilized shadow maps, and 360°×180° equirectangular environment mapping.
-- **Procedural Endless Progression:** Segment-based procedural level generation chaining modular courses, difficulty-based pattern selection (Stages 1–5), and bounded dynamic recycling (`LevelManager`).
-- **Physics & Kinematics:** Custom predictive AABB collision response supporting varying platform elevations, one-way ledges, solid obstacles, and precise jump trajectories (`PlayerController`, `PlayerCollider`).
-- **3D Skeletal Animation:** Blend-tree animation transitions (Idle, Run, Jump, Fall, Land) powered by `PlayerAnimationController`.
-- **Audio Subsystem:** Multi-category volume mixing (Master, Music, SFX), background music streaming, and pre-decoded low-latency sound effects (`Aion::AudioSystem`).
-- **Vector UI & High DPI:** Direct SVG rendering with Kenney UI Pack, Ken-Future vector font glyph atlas, HUD overlays, and responsive modal dialogs (`GameOverUI`, `OptionsUI`).
-- **State Persistence:** Safe JSON serialization of best distance records and audio preferences (`SaveManager`).
+Block Jumper exercises the public Aion SDK 2.0.1 runtime and tooling end-to-end without depending on private engine internals:
+
+- **Multi-Backend RHI (`Aion::GraphicsAPI`):**
+  - **Windows (`_WIN32`):** Defaults to **Vulkan** (`Aion::GraphicsAPI::Vulkan`).
+  - **WebAssembly (`__EMSCRIPTEN__`):** Defaults to **WebGL 2** (`Aion::GraphicsAPI::WebGL2`).
+  - **Desktop Linux:** Defaults to **OpenGL** (`Aion::GraphicsAPI::OpenGL`) with runtime `--vulkan` and `--opengl` CLI overrides.
+- **Offline Asset Cooking (`aion-cooker` & `.aionpkg` v2):** Build-time CMake target (`block_jumper_cook_assets`) and build scripts invoke `aion-cooker` to compile all 70 active `.glb` models into `.aionpkg` v2 packages loaded at runtime via `Aion::AssetLoadingMode::Production`. Generated `.aionpkg` packages remain git-ignored while all third-party `License.txt` and audio license notices are preserved.
+- **Instanced Environment Rendering (`Aion::InstancedMesh` & `HierarchicalBatching`):** Repeated static environment decorations (floating island blocks, pine/snow trees, rocks, stones, plants, flowers, and grass/dirt patches) are batched into shared `Aion::InstancedMesh` objects (`InstancingRenderMode::CPUDirect`) with active octree `HierarchicalBatching` spatial frustum culling and clean per-segment `RemoveInstance` swap-remove recycling during endless course progression, while gameplay platforms and hazards remain individual `Aion::Object3D` instances.
+- **Smooth Skybox & IBL Transitions (`Renderer::SetEnvironmentTransition`):** Entering Stage 4+ smoothly crossfades between the Grassland (`skybox-day.png`, Stages 1–3) and Alpine Snow (`skybox-morning.png`, Stages 4–10) cubemaps and their diffuse irradiance + specular prefilter IBL maps (`SetIBLEnabled(true)`) while synchronizing directional sunlight direction/color and ambient fill interpolation with zero frame stalls or per-frame cubemap regeneration.
+- **HDR Post-Processing (`Aion::PostProcessingConfig`):** Configured with HDR offscreen rendering (`PreferHDR = true`), `ACES` filmic tone mapping, `SRGB` output, and subtle high-threshold `Bloom` (`Threshold = 1.25`, `Intensity = 0.06`) tuned to preserve Block Jumper's crisp colorful arcade palette across Vulkan, OpenGL, and WebGL 2 (`SSAO` disabled to avoid darkening pastel low-poly surfaces).
+- **Procedural 10-Stage Progression & Checkpoints:** Endless segment generation scaling across Stages 1–10 (Easy through Precision Gauntlet, Moving Platforms, Saw Hazards, and Ultimate Mastery) with stage checkpoint retry choices (`LevelManager`, `GameScene`).
+- **3D Skeletal Animation & Predictive Kinematics:** Camera-relative movement, double-jump trajectories, moving platform carry, hazard AABB collision, and skeletal animation blending (`PlayerController`, `PlayerAnimationController`) plus instanced jump/land/milestone particle bursts (`VisualEffectsSystem`).
+- **Post-Tone-Mapping 2D Vector UI & Audio (`Aion::Renderer2D`):** Kenney UI Pack vector panels (`TextureLibrary::LoadSVG`), `KenVector` glyph atlas rendering (`UICanvas2D`, `LoadingScreen`, `GameOverUI`, `OptionsUI`, `TouchControlsUI`) submitted in `Application::OnOverlayRender()` via `Aion::Renderer2D` after 3D tone mapping, and multi-category audio mixing (`Aion::AudioSystem`).
+- **Cross-Platform & Browser Save Persistence (`Aion::FileSystem`):** Best distance records, stage checkpoints, and volume preferences persist via `Aion::FileSystem::GetSaveDirectory("BlockJumper")` and `FlushPersistentStorage()` across Windows (`%APPDATA%`), Linux (`$XDG_DATA_HOME` / `~/.local/share`), and WebAssembly (`IDBFS`-backed `/save` IndexedDB mount) so progress survives both page reloads and full browser restarts.
 
 ---
 
 ## Gameplay & Controls
 
-Traverse an endless series of floating platforms that dynamically scale in difficulty. Misjudging a jump or stepping off an edge results in a fall and Game Over, allowing instant retry to beat your best distance.
+Traverse an endless series of floating platforms across 10 escalating stages. Falling below the course or hitting a hazard triggers Game Over with instant retry from Stage 1 or your highest reached stage checkpoint.
 
 | Key | Action |
 | --- | --- |
@@ -32,8 +33,10 @@ Traverse an endless series of floating platforms that dynamically scale in diffi
 | `S` / `Down Arrow` | Move backward relative to camera (diagonal down-left) |
 | `A` / `Left Arrow` | Move left relative to camera (diagonal up-left) |
 | `D` / `Right Arrow` | Move right relative to camera (diagonal down-right) |
-| `Space` | Jump (grounded only) |
-| `Escape` | Open / Close Options window |
+| `Space` | Jump / Double Jump |
+| `O` / `Escape` | Open / Close Options window |
+| `R` / `Enter` | Retry from latest reached stage (on Game Over) |
+| `1` | Retry from Stage 1 (on Game Over when Stage 2+ unlocked) |
 
 ---
 
@@ -41,23 +44,23 @@ Traverse an endless series of floating platforms that dynamically scale in diffi
 
 ```text
 BlockJumper/
-├── CMakeLists.txt              # Standard CMake build script consuming public Aion SDK
+├── CMakeLists.txt              # Standalone CMake build consuming AionEngine 2.0.1 + aion-cooker
+├── build.bat / build.ps1       # Native Windows build & asset cooking scripts
+├── build_web.sh / build_web.ps1# WebAssembly / WebGL 2 build, cooking, & static export scripts
 ├── README.md                   # Project documentation, build and run guide
 ├── ROADMAP.md                  # Milestone and feature roadmap
-├── LICENSE                     # MIT License
-├── THIRD-PARTY-NOTICES.md      # Third-party asset credits and CC0 notices
-├── assets/                     # Packaged runtime assets
-│   ├── audio/                  # Background music (MP3) and sound effects (OGG)
-│   ├── models/                 # 3D models (GLB) for character, platforms, decorations
-│   ├── shaders/                # Standard PBR shaders (copied during build)
-│   └── textures/               # Skybox panoramas (PNG) and UI vector assets (SVG/PNG)
+├── ASSET_CREDITS.md            # Third-party asset credits and CC0 / Uppbeat notices
+├── assets/                     # Source runtime assets (raw .glb, .png, .svg, .mp3, .ogg + licenses)
+│   ├── audio/                  # Background music (MP3 + Uppbeat license) and SFX (OGG)
+│   ├── models/                 # Kenney 3D models (GLB + License.txt) cooked to .aionpkg at build time
+│   └── textures/               # Equirectangular skyboxes (PNG) and Kenney UI assets (SVG/PNG/TTF)
 └── src/                        # Production game source code
-    ├── main.cpp                # Entry point, CLI parser, context validation
-    ├── camera/                 # FollowCamera system
-    ├── game/                   # App lifecycle, GameScene, LevelManager, ResourcePath, Config
-    ├── player/                 # PlayerController, Collider, AnimationController
-    ├── ui/                     # GameOverUI, OptionsUI, LoadingScreen
-    └── vfx/                    # VisualEffectsSystem
+    ├── main.cpp                # Entry point, CLI backend parser (--vulkan / --opengl)
+    ├── camera/                 # Isometric FollowCamera system
+    ├── game/                   # BlockJumperApp, GameScene, LevelManager, SaveManager, ResourcePath
+    ├── player/                 # PlayerController, PlayerCollider, PlayerAnimationController
+    ├── ui/                     # UICanvas2D, GameOverUI, OptionsUI, TouchControlsUI, LoadingScreen
+    └── vfx/                    # InstancedMesh-backed VisualEffectsSystem
 ```
 
 ---
@@ -65,260 +68,106 @@ BlockJumper/
 ## Prerequisites
 
 ### Native Desktop Development (Windows & Linux)
-- **Operating System:** Windows 10/11 (64-bit) or Linux (Ubuntu 20.04+, Debian 11+, Fedora 36+, Arch).
-- **C++ Compiler:** Standard C++20 compliant compiler:
-  - MSVC from Visual Studio 2019 / 2022 (`/std:c++20`) on Windows.
-  - GCC 11 or newer (GCC 13 tested) on Linux.
-  - Clang 14 or newer on Linux.
+- **Operating System:** Windows 10/11 (64-bit) or Linux (Ubuntu 22.04+, Debian 12+, Fedora 38+, Arch).
+- **C++ Compiler:** C++20 compliant compiler (MSVC 2022, GCC 13+, or Clang 16+).
 - **Build System:** CMake 3.16 or newer.
-- **Graphics:** GPU and driver supporting **OpenGL 3.3 Core Profile** (or higher).
-- **Aion Engine SDK:** Pre-built native Aion Engine SDK 1.2.0 package (`AionSDK`).
-- *Neither Emscripten nor Ninja is required for native desktop development.*
+- **Graphics:** GPU/driver supporting **Vulkan 1.2+** or **OpenGL 4.5 / 3.3 Core Profile**.
+- **Aion Engine SDK 2.0.1:** Pre-built unified `AionSDK` 2.0.1 distribution containing platform libraries/headers, `Common/shaders/` (including `overlay2d.{vert,frag}` and `vulkan/`), and `bin/aion-cooker` (`aion-cooker.exe` on Windows).
 
 ### Optional Web Build Development Tools (WebAssembly & WebGL 2)
-Required **only** when explicitly building or exporting the Web target:
-- **Emscripten SDK (`emsdk`):** Supported versions **3.1.50 through 3.1.64+**.
-  - Windows: Clone to `$env:USERPROFILE\emsdk`, run `.\emsdk.bat install 3.1.64` and `.\emsdk.bat activate 3.1.64`.
-  - Linux/macOS: Clone to `~/emsdk`, run `./emsdk install 3.1.64` and `./emsdk activate 3.1.64`.
-- **Ninja:** High-performance build generator required for Emscripten builds (`-G Ninja`).
-  - Windows: `winget install Ninja-multiconfig.Ninja`, `choco install ninja`, or Visual Studio CMake tools.
-  - Linux: `sudo apt-get install ninja-build` (Debian/Ubuntu) or `sudo dnf install ninja-build` (Fedora).
-  - macOS: `brew install ninja`.
-
----
-
-## Player Requirements (Web Build)
-
-To play the browser-based WebGL 2 export, players only need:
-- **A modern web browser with WebGL 2 support** (e.g. Google Chrome, Microsoft Edge, Mozilla Firefox, or Safari 15+).
-- **An active internet connection** (or local network connection) to download the hosted game.
-
-**Players do NOT need:**
-- Emscripten or Ninja
-- CMake or build tools
-- A C++ compiler
-- The Aion Engine SDK
-- The source code repository
-
----
-
-## Aion SDK Setup
-
-Block Jumper consumes the public Aion Engine SDK via standard CMake `find_package(AionEngine CONFIG REQUIRED)`.
-
-### Specifying the SDK Location
-
-You can provide the path to your Aion SDK installation using any of the following standard methods:
-
-1. **CMake Prefix Path (Recommended):**
-   Pass `-DCMAKE_PREFIX_PATH=<path_to_sdk>` when configuring:
-   ```bash
-   cmake -S . -B build -DCMAKE_PREFIX_PATH="/opt/AionSDK"
-   ```
-
-2. **Environment Variable:**
-   Set `AION_SDK_DIR` in your environment:
-   ```bash
-   export AION_SDK_DIR="/opt/AionSDK"
-   # On Windows PowerShell:
-   # $env:AION_SDK_DIR = "C:\AionSDK"
-   ```
+Required **only** when building the browser export:
+- **Emscripten SDK (`emsdk`):** Version **3.1.50 – 3.1.64+**.
+- **Ninja:** Required generator for Emscripten builds (`-G Ninja`).
+- **Host `aion-cooker` binary:** Located in `<AionSDK>/Linux/bin/aion-cooker` or `<AionSDK>/Windows/bin/aion-cooker.exe` (or overridden via `-DAION_COOKER_EXECUTABLE=<path>`).
 
 ---
 
 ## Building Block Jumper
 
-### 1. Native Windows Build (MSVC)
+Block Jumper supports both **workspace builds** (from the repository root) and **100% standalone builds** (when `games/BlockJumper/` is copied to an independent directory) in both `Debug` and `Release` configurations.
 
-Native Windows development does not require Emscripten, Ninja, or any Web tools.
+### 1. Native Windows Build (MSVC — Default Backend: Vulkan)
 
-```cmd
-cmake -S . -B build -A x64 -DCMAKE_PREFIX_PATH="C:/AionSDK"
+```powershell
+# PowerShell (Debug or Release)
+.\build.ps1 -BuildConfig Release -SdkPath "C:\AionSDK"
+
+# Command Prompt
+build.bat Release --sdk-path "C:\AionSDK"
+
+# Direct CMake
+cmake -S . -B build -A x64 -DCMAKE_PREFIX_PATH="C:/AionSDK/Windows"
 cmake --build build --config Release
 ```
 
-Or run the provided PowerShell / batch build entry points:
-```powershell
-# PowerShell
-.\build.ps1 -BuildConfig Release -SdkPath C:\AionSDK
-
-# Command Prompt
-build.bat Release --sdk-path C:\AionSDK
-```
-
-The resulting executable will be placed in `build\Release\BlockJumper.exe` (or `build\BlockJumper.exe`).
-
-### 2. Native Linux Build (GCC or Clang)
+### 2. Native Linux Build (GCC or Clang — Default Backend: OpenGL, `--vulkan` Supported)
 
 ```bash
-# Using GCC
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="/path/to/AionSDK"
-cmake --build build -j$(nproc)
+# Standalone Release build
+cmake -S . -B build-release \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DAionEngine_DIR="/path/to/AionSDK/Linux/lib/cmake/AionEngine"
+cmake --build build-release -j$(nproc)
 
-# Using Clang
-CC=clang CXX=clang++ cmake -S . -B build-clang -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="/path/to/AionSDK"
-cmake --build build-clang -j$(nproc)
+# Standalone Debug build
+cmake -S . -B build-debug \
+  -DCMAKE_BUILD_TYPE=Debug \
+  -DAionEngine_DIR="/path/to/AionSDK/Linux/lib/cmake/AionEngine"
+cmake --build build-debug -j$(nproc)
 ```
 
-### 3. WebAssembly & WebGL 2 Web Build
+During the build, CMake automatically:
+1. Runs `aion-cooker` (`block_jumper_cook_assets`) to cook all active `.glb` models into `<build>/assets/models/.../*.aionpkg`.
+2. Stages textures, audio, third-party `License.txt` notices, and all 22 AionSDK 2.0.1 shaders (`Common/shaders/` + `vulkan/`) alongside the executable.
 
-Block Jumper can be compiled to a standalone WebAssembly/WebGL 2 web application using the official Aion SDK toolchain. Both native and Web builds consume the same **unified Aion SDK root** (`AionSDK`), with target platform selection handled internally:
-- Native builds automatically select the `Windows` distribution.
-- WebAssembly builds automatically select the `Web` distribution.
-
-#### On Windows (PowerShell)
-
-Ensure the Emscripten SDK and Ninja are installed, then run:
-
-```powershell
-# Build in Release mode (auto-discovers unified Aion SDK root):
-.\build_web.ps1
-
-# Specify explicit unified SDK root (same path used for native build.bat / build.ps1):
-.\build_web.ps1 -SdkPath "C:\Development\AionSDK"
-
-# Clean rebuild:
-.\build_web.ps1 -Clean
-
-# Export to custom directory:
-.\build_web.ps1 -ExportDir "dist\web"
-```
-
-#### On Linux / macOS (Bash)
+### 3. WebAssembly & WebGL 2 Build
 
 ```bash
-# Activate Emscripten SDK:
+# Linux / macOS
 source ~/emsdk/emsdk_env.sh
-
-# Build Release web target (auto-discovers unified Aion SDK root):
-./build_web.sh
-
-# Build with explicit unified SDK root (same path used for native CMake):
-./build_web.sh -SdkPath /path/to/aion/dist/sdk/AionSDK
-
-# Clean build:
-./build_web.sh --clean
+./build_web.sh --sdk-path /path/to/AionSDK
 ```
 
-#### Web Export Directory Structure
-
-The ready-to-host web application is isolated in `build_web/export/` (or your custom `-ExportDir`):
-
-```text
-build_web/export/
-├── index.html            # Responsive HTML5 entry point with 16:9 canvas and audio unlock
-├── BlockJumper.html      # Direct named entry point
-├── BlockJumper.js        # Emscripten JavaScript runtime glue and loader
-├── BlockJumper.wasm      # Compiled WebAssembly binary
-├── BlockJumper.data      # Preloaded Virtual File System assets (models, textures, audio, shaders)
-└── export_manifest.json  # Provenance manifest with SHA-256 artifact checksums
+```powershell
+# Windows PowerShell
+.\build_web.ps1 -SdkPath "C:\AionSDK"
 ```
 
-#### Testing the Web Build Locally
+The Web build cooks all `.glb` models into `.aionpkg` packages in a staging directory (excluding raw `.glb` sources from the preloaded `.data` bundle while keeping `License.txt` and audio license files) and exports `index.html`, `BlockJumper.html`, `BlockJumper.js`, `BlockJumper.wasm`, `BlockJumper.data`, and `export_manifest.json` into `build_web/export/` (or `--export-dir`).
 
-Due to browser security and Cross-Origin policies, WebAssembly cannot run directly from the local file system (`file://`). Serve the export folder with a local HTTP server:
-
+Serve locally over HTTP to play in any WebGL 2 browser:
 ```bash
-# Using Python 3:
 python3 -m http.server 8080 --directory build_web/export
-
-# Or on Windows PowerShell:
-python -m http.server 8080 --directory "build_web\export"
-```
-
-Then open `http://localhost:8080/` in any modern web browser.
-
-#### Deploying to Static Hosting
-
-- **Static Hosting Providers:** Upload the entire contents of `build_web/export/` to any static web hosting provider (such as GitHub Pages, Netlify, Vercel, AWS S3 / CloudFront, Cloudflare Pages, Apache, or Nginx).
-- **Subdirectory Hosting:** All scripts and asset references use relative paths. Hosting from subdirectories (e.g., `https://example.com/games/block-jumper/`) works out of the box without URL rewriting.
-- **Server MIME Types:** Ensure the web server serves `.wasm` with `application/wasm` and `.data` with `application/octet-stream`. Modern static hosting providers handle this automatically.
-- **No Special Headers Required:** The game runs in single-threaded WebAssembly mode without `SharedArrayBuffer` or pthreads, so no `Cross-Origin-Opener-Policy` (COOP) or `Cross-Origin-Embedder-Policy` (COEP) isolation headers are needed.
-
-### Windows Subsystem & Console Logging Behavior
-
-Block Jumper configures its Windows production executable subsystem and console diagnostic logging based on the build configuration:
-
-| Configuration | Windows Subsystem | Console Window | Aion Engine Diagnostic Logging |
-|---|---|---|---|
-| `Debug` | Console (`/SUBSYSTEM:CONSOLE`) | Available for development | Enabled (`AION_ENABLE_CONSOLE_LOG=ON`) |
-| `Release` | Windows GUI (`/SUBSYSTEM:WINDOWS`) | No standalone console window | Disabled (`AION_ENABLE_CONSOLE_LOG=OFF`) |
-| `RelWithDebInfo` | Windows GUI (`/SUBSYSTEM:WINDOWS`) | No standalone console window | Disabled (`AION_ENABLE_CONSOLE_LOG=OFF`) |
-| `MinSizeRel` | Windows GUI (`/SUBSYSTEM:WINDOWS`) | No standalone console window | Disabled (`AION_ENABLE_CONSOLE_LOG=OFF`) |
-
-- **Standalone GUI Game Launch:** Launching a Windows Release build from Windows Explorer runs cleanly without displaying an unwanted command prompt window.
-- **Terminal Execution:** The application can still be launched from an existing terminal (`cmd.exe`, PowerShell, or bash), accepting all command-line arguments without spawning an extra console window.
-- **Diagnostic Logging Override:** You can explicitly override engine console logging at CMake configure time via `-DAION_ENABLE_CONSOLE_LOG=ON` or `-DAION_ENABLE_CONSOLE_LOG=OFF`:
-  ```cmd
-  cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DAION_ENABLE_CONSOLE_LOG=ON
-  ```
-- **Test Executable Subsystem:** The test executable (`BlockJumperTest`) always retains the standard console subsystem across all configurations.
-
----
-
-## Running the Game
-
-The build process automatically stages all required assets (`models/`, `textures/`, `audio/`, `shaders/`) directly alongside the generated executable.
-
-### Standard Launch
-
-Run the executable from any directory:
-
-```bash
-# On Linux:
-./build/BlockJumper
-
-# On Windows:
-.\build\Release\BlockJumper.exe
-```
-
-### Working Directory Independence
-
-Block Jumper includes centralized resource discovery and will automatically locate its assets whether launched from the repository root, the build directory, or an arbitrary working directory (e.g., `/tmp`).
-
-If running from an isolated custom layout, you can override the asset discovery directory via CLI or environment variable:
-```bash
-# Command line flag
-./build/BlockJumper --assets /path/to/assets
-
-# Environment variable override
-BLOCK_JUMPER_ASSETS_DIR=/path/to/assets ./build/BlockJumper
 ```
 
 ---
 
-## Command-Line Options
+## Running & Command-Line Options
 
-Block Jumper provides command-line options for testing, automation, and asset discovery:
+### Production Executable (`BlockJumper`)
 
 | Flag | Argument | Description |
 | --- | --- | --- |
-| `--help` | None | Displays command-line usage information and exits. |
-| `--test` | None | Runs in automated test mode, executing initialization, headless simulation, and verification checks before exiting. |
-| `--duration` | `<seconds>` | Sets the run duration in seconds when combined with `--test` (e.g. `--duration 30.0`). Defaults to 0.0s (single-tick verification). |
+| `--help`, `-h` | None | Displays command-line usage information and exits. |
+| `--vulkan` | None | Forces the Vulkan rendering backend on desktop platforms. |
+| `--opengl` | None | Forces the OpenGL rendering backend on desktop platforms. |
 | `--assets` | `<path>` | Explicitly sets the runtime asset directory root, bypassing auto-discovery. |
 
-### Examples
-
-Run automated self-tests:
 ```bash
-./build/BlockJumper --test
-```
+# Run with default desktop backend (Vulkan on Windows, OpenGL on Linux)
+./build-release/BlockJumper
 
-Run headless stress test under Xvfb for 15 seconds:
-```bash
-xvfb-run -a ./build/BlockJumper --test --duration 15.0
-```
+# Run explicitly on Vulkan on Linux
+./build-release/BlockJumper --vulkan
 
-Run test suite:
-```bash
-xvfb-run -a ./build/BlockJumperTest --test
+# Run explicitly on OpenGL
+./build-release/BlockJumper --opengl
 ```
 
 ---
 
 ## Troubleshooting & Diagnostics
 
-- **OpenGL Context Failure:** If your environment lacks an active display or hardware acceleration (e.g., CI containers or remote servers), run the application using a virtual framebuffer such as Xvfb (`xvfb-run -a ./build/BlockJumper`).
-- **Missing Shaders or Assets:** If assets fail to load, ensure the build completed cleanly so that CMake asset copy targets finished. Check console output for `[ResourcePath]` diagnostic logs showing which resolution tier was evaluated.
-- **Corrupt Save File:** If `block_jumper_save.json` becomes corrupted, Block Jumper detects the JSON syntax error, logs a clear warning, and safely restores factory default preferences without crashing.
+- **Headless / CI Execution:** On Linux servers without a physical display, launch under `xvfb-run -a`. Both OpenGL (Mesa) and Vulkan (hardware ICD or Lavapipe) are verified under `xvfb-run`.
+- **Missing Cooked Assets or Shaders:** Ensure the `block_jumper_cook_assets` CMake target completed and `aion-cooker` is present in `<AionSDK>/<Platform>/bin/`. Check `[ResourcePath]` and `[AssetManager]` startup logs for resolved paths.
+- **Corrupt Save Data:** If `block_jumper_save.json` inside the platform save directory (`Aion::FileSystem::GetSaveDirectory("BlockJumper")` or `/save/BlockJumper` in WebGL 2 IndexedDB) contains invalid JSON, `SaveManager` logs a warning and safely restores default settings without crashing.

@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <atomic>
 #include <memory>
@@ -40,13 +40,16 @@ namespace BlockJumper
     class BlockJumperApp : public Aion::Application
     {
     public:
-        BlockJumperApp();
+        BlockJumperApp(Aion::GraphicsAPI backendOverride = Aion::GraphicsAPI::None);
         ~BlockJumperApp() override;
 
         void OnCreate() override;
         void OnUpdate() override;
+        void OnOverlayRender() override;
         void OnRender() override;
         void OnDestroy() override;
+
+        static Aion::GraphicsAPI ResolveGraphicsBackend(Aion::GraphicsAPI backendOverride = Aion::GraphicsAPI::None);
 
         // Accessors for state inspection
         GameScene& GetGameScene() { return m_gameScene; }
@@ -58,6 +61,8 @@ namespace BlockJumper
         Aion::AudioSource* GetBackgroundMusicSource() const { return m_bgmSource.get(); }
 
     protected:
+        void RenderPresentationLayers(int winW, int winH, float dt);
+
         GameConfig m_config;
         GameScene m_gameScene;
         LoadingScreen m_loadingScreen;
@@ -83,4 +88,3 @@ namespace BlockJumper
         std::unique_ptr<Aion::AudioSource> m_bgmSource;
     };
 } // namespace BlockJumper
-

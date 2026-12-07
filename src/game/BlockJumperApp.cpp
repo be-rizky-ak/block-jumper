@@ -1,4 +1,4 @@
-﻿#include "BlockJumperApp.h"
+#include "BlockJumperApp.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,19 +20,34 @@
 #include "Aion/Core/Time.h"
 #include "Aion/Core/Window.h"
 #include "Aion/Renderer/EnvironmentMap.h"
-#include "Aion/Renderer/RenderCommand.h"
 #include "Aion/Renderer/Renderer.h"
 #include "ui/LoadingScreen.h"
 #include "ResourcePath.h"
 
 namespace BlockJumper
 {
-    BlockJumperApp::BlockJumperApp()
+    Aion::GraphicsAPI BlockJumperApp::ResolveGraphicsBackend(Aion::GraphicsAPI backendOverride)
+    {
+        if (backendOverride != Aion::GraphicsAPI::None)
+        {
+            return backendOverride;
+        }
+#if defined(__EMSCRIPTEN__)
+        return Aion::GraphicsAPI::WebGL2;
+#elif defined(_WIN32)
+        return Aion::GraphicsAPI::Vulkan;
+#else
+        return Aion::GraphicsAPI::OpenGL;
+#endif
+    }
+
+    BlockJumperApp::BlockJumperApp(Aion::GraphicsAPI backendOverride)
         : Aion::Application(Aion::ApplicationSpecification{
             .Name = GameConfig::DefaultWindow.Title,
             .Width = GameConfig::DefaultWindow.Width,
             .Height = GameConfig::DefaultWindow.Height,
-            .VSync = GameConfig::DefaultWindow.VSync
+            .VSync = GameConfig::DefaultWindow.VSync,
+            .Backend = ResolveGraphicsBackend(backendOverride)
         })
     {
     }
@@ -70,17 +85,29 @@ namespace BlockJumper
         std::cout << " Block Jumper - Isometric 2.5D Showcase" << std::endl;
         std::cout << "========================================" << std::endl;
 
-        // 1. Validate Window, OpenGL Context, and Graphics Subsystem
+        // 1. Validate Window, Graphics Context, and Renderer Subsystem
         if (!IsRunning() || !GetWindow() || !GetWindow()->IsValid() || !GetRenderer())
         {
-            std::cerr << "[BlockJumperApp] Critical Error: Application failed to initialize window, OpenGL context, or renderer." << std::endl;
-            std::cerr << "[BlockJumperApp] Actionable Requirement: Ensure an OpenGL 3.3 Core Profile compatible GPU and an active display server are available." << std::endl;
+            std::cerr << "[BlockJumperApp] Critical Error: Application failed to initialize window, graphics context, or renderer." << std::endl;
+            std::cerr << "[BlockJumperApp] Actionable Requirement: Ensure a compatible Vulkan, OpenGL 3.3+, or WebGL 2.0 GPU driver and active display server are available." << std::endl;
             m_lifecycleState = AppLifecycleState::StartupLoading;
             m_loadingPhase = LoadingPhase::Failed;
             m_loadingFailed = true;
-            m_errorMessage = "OPENGL CONTEXT INITIALIZATION FAILED";
+            m_errorMessage = "GRAPHICS CONTEXT INITIALIZATION FAILED";
             return;
         }
+
+        Aion::AssetManager::SetAssetLoadingMode(Aion::AssetLoadingMode::Production);
+        const char* backendName = "OpenGL";
+        if (GetRenderer()->GetBackendAPI() == Aion::GraphicsAPI::Vulkan)
+        {
+            backendName = "Vulkan";
+        }
+        else if (GetRenderer()->GetBackendAPI() == Aion::GraphicsAPI::WebGL2)
+        {
+            backendName = "WebGL2";
+        }
+        std::cout << "[BlockJumperApp] Active graphics backend: " << backendName << std::endl;
 
         // 2. Validate Audio Subsystem
         if (!Aion::AudioSystem::IsInitialized())
@@ -122,7 +149,7 @@ namespace BlockJumper
             std::cerr << "[BlockJumperApp] Warning: Failed to load background music: " << bgmPath << std::endl;
         }
 
-        // Configure polished directional lighting
+        // Configure polished directional lighting, visibility, and HDR post-processing
         if (GetRenderer())
         {
             GetRenderer()->SetLightDirection(m_config.Rendering.LightDirection.Normalized());
@@ -130,6 +157,30 @@ namespace BlockJumper
             GetRenderer()->SetAmbientColor(m_config.Rendering.AmbientColor);
             GetRenderer()->SetShadowsEnabled(m_config.Rendering.ShadowsEnabled);
             GetRenderer()->SetShadowBias(m_config.Rendering.ShadowBiasMax, m_config.Rendering.ShadowBiasMin);
+            GetRenderer()->SetFrustumCullingEnabled(m_config.Performance.EnableFrustumCulling);
+            GetRenderer()->SetHierarchicalBatchingEnabled(true);
+
+            Aion::VisibilityConfig visConfig = GetRenderer()->GetVisibilityConfig();
+            visConfig.EnableFrustumCulling = m_config.Performance.EnableFrustumCulling;
+            visConfig.EnableInstanceOcclusionCulling = false;
+            GetRenderer()->SetVisibilityConfig(visConfig);
+
+            Aion::PostProcessingConfig postConfig{};
+            postConfig.Enabled = m_config.Rendering.EnablePostProcessing;
+            postConfig.PreferHDR = m_config.Rendering.PreferHDR;
+            postConfig.ToneMapping.Enabled = true;
+            postConfig.ToneMapping.Operator = Aion::ToneMappingOperator::ACES;
+            postConfig.ToneMapping.Exposure = m_config.Rendering.Exposure;
+            postConfig.ToneMapping.ColorSpace = Aion::OutputColorSpace::SRGB;
+            postConfig.Bloom.Enabled = m_config.Rendering.EnableBloom;
+            postConfig.Bloom.Threshold = m_config.Rendering.BloomThreshold;
+            postConfig.Bloom.SoftKnee = m_config.Rendering.BloomSoftKnee;
+            postConfig.Bloom.Intensity = m_config.Rendering.BloomIntensity;
+            postConfig.Bloom.FilterRadius = m_config.Rendering.BloomFilterRadius;
+            postConfig.Bloom.MaxMipLevels = m_config.Rendering.BloomMaxMipLevels;
+            postConfig.SSAO.Enabled = m_config.Rendering.EnableSSAO;
+            postConfig.Validate();
+            GetRenderer()->SetPostProcessingConfig(postConfig);
         }
 
         // Initialize dedicated full-screen startup loading presentation layer
@@ -173,10 +224,7 @@ namespace BlockJumper
         {
             if (Aion::Input::GetKey(Aion::Key::Escape) && m_loadingFailed)
             {
-                if (GetWindow())
-                {
-                    GetWindow()->SetShouldClose(true);
-                }
+                Close();
                 return;
             }
 
@@ -226,6 +274,7 @@ namespace BlockJumper
                         if (snowImage && snowImage->IsValid())
                         {
                             m_snowEnvMap = Aion::EnvironmentMap::CreateFromImage(snowImage);
+                            m_gameScene.SetSnowSkybox(m_snowEnvMap);
                             std::cout << "[StartupLoading] Secondary Snow skybox GPU cubemap initialized in background." << std::endl;
                         }
                     });
@@ -239,7 +288,7 @@ namespace BlockJumper
                     {
                         GetRenderer()->SetEnvironmentMap(m_grassEnvMap);
                         GetRenderer()->SetShowSkybox(true);
-                        GetRenderer()->SetIBLEnabled(false);
+                        GetRenderer()->SetIBLEnabled(true);
                     }
 
                     m_loadingProgress = 0.50f;
@@ -271,7 +320,7 @@ namespace BlockJumper
             {
                 m_gameScene.SetupWithPreloaded(
                     GetScene(), m_config, aspect, GetRenderer(),
-                    m_grassEnvMap, m_snowEnvMap, m_charModel);
+                    m_grassEnvMap, m_snowEnvMap, m_charModel, false);
 
                 m_loadingProgress = 0.95f;
                 m_loadingStatus = "FINALIZING SCENE...";
@@ -339,7 +388,31 @@ namespace BlockJumper
         m_gameScene.Update(dt, winW, winH);
     }
 
-    void BlockJumperApp::OnRender()
+    void BlockJumperApp::RenderPresentationLayers(int winW, int winH, float dt)
+    {
+        // 1. Startup Loading State: Render full-screen blocking loading screen
+        if (m_lifecycleState == AppLifecycleState::StartupLoading)
+        {
+            m_loadingScreen.Render(
+                winW, winH, 1.0f, m_loadingProgress, m_loadingStatus, m_errorMessage, dt);
+            return;
+        }
+
+        // 2. Fading Out State: Game scene is rendered underneath; loading screen blends over it
+        if (m_lifecycleState == AppLifecycleState::FadingOut)
+        {
+            m_gameScene.RenderUI(winW, winH);
+
+            m_loadingScreen.Render(
+                winW, winH, m_fadeAlpha, 1.0f, "READY!", "", dt);
+            return;
+        }
+
+        // 3. Active Gameplay State: Render world VFX and HUD
+        m_gameScene.RenderUI(winW, winH);
+    }
+
+    void BlockJumperApp::OnOverlayRender()
     {
         int winW = 1280;
         int winH = 720;
@@ -350,27 +423,11 @@ namespace BlockJumper
         }
 
         float dt = Aion::Time::GetDeltaTime();
+        RenderPresentationLayers(winW, winH, dt);
+    }
 
-        // 1. Startup Loading State
-        if (m_lifecycleState == AppLifecycleState::StartupLoading)
-        {
-            m_loadingScreen.Render(
-                winW, winH, 1.0f, m_loadingProgress, m_loadingStatus, m_errorMessage, dt);
-            return;
-        }
-
-        // 2. Fading Out State
-        if (m_lifecycleState == AppLifecycleState::FadingOut)
-        {
-            m_gameScene.RenderUI(winW, winH);
-
-            m_loadingScreen.Render(
-                winW, winH, m_fadeAlpha, 1.0f, "READY!", "", dt);
-            return;
-        }
-
-        // 3. Active Gameplay State
-        m_gameScene.RenderUI(winW, winH);
+    void BlockJumperApp::OnRender()
+    {
     }
 
     void BlockJumperApp::OnDestroy()
@@ -390,4 +447,3 @@ namespace BlockJumper
     }
 
 } // namespace BlockJumper
-

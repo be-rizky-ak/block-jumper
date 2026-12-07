@@ -194,6 +194,13 @@ if not exist "%BUILD_DIR%" (
 set "CMAKE_CONFIG_ARGS=-S . -B "%BUILD_DIR%" -A x64 -DCMAKE_BUILD_TYPE=%BUILD_CONFIG%"
 if defined SDK_PATH (
     set "CMAKE_CONFIG_ARGS=!CMAKE_CONFIG_ARGS! -DCMAKE_PREFIX_PATH="%SDK_PATH%""
+    if exist "%SDK_PATH%\Windows\bin\aion-cooker.exe" (
+        echo  Asset Cooker:  %SDK_PATH%\Windows\bin\aion-cooker.exe
+        set "CMAKE_CONFIG_ARGS=!CMAKE_CONFIG_ARGS! -DAION_COOKER_EXECUTABLE="%SDK_PATH%\Windows\bin\aion-cooker.exe""
+    ) else if exist "%SDK_PATH%\bin\aion-cooker.exe" (
+        echo  Asset Cooker:  %SDK_PATH%\bin\aion-cooker.exe
+        set "CMAKE_CONFIG_ARGS=!CMAKE_CONFIG_ARGS! -DAION_COOKER_EXECUTABLE="%SDK_PATH%\bin\aion-cooker.exe""
+    )
 )
 if /i "%BUILD_CONFIG%"=="Release" (
     set "CMAKE_CONFIG_ARGS=!CMAKE_CONFIG_ARGS! -DAION_ENABLE_CONSOLE_LOG=OFF"

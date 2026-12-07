@@ -1,8 +1,11 @@
 build*/
 bin/
+cooked_assets/
+web_assets/
+*.aionpkg
+*.acooked
 *.user
 .cache/
 compile_commands.json
 block_jumper_save.json
 *.save
-
