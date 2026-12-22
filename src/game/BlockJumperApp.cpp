@@ -246,9 +246,9 @@ namespace BlockJumper
 
                 // Async decode of required Grassland skybox on TaskSystem worker thread
                 Aion::TaskSystem::Run([this, grassSkyPath]() {
-                    std::cout << "[StartupLoading Worker] Starting Image::Load for: " << grassSkyPath << std::endl;
-                    auto grassImage = Aion::Image::Load(grassSkyPath, true, false);
-                    std::cout << "[StartupLoading Worker] Image::Load returned for: " << grassSkyPath
+                    std::cout << "[StartupLoading Worker] Starting linearized skybox load for: " << grassSkyPath << std::endl;
+                    auto grassImage = GameScene::LoadLinearizedSkyboxImage(grassSkyPath);
+                    std::cout << "[StartupLoading Worker] Skybox load returned for: " << grassSkyPath
                               << " | Valid: " << (grassImage && grassImage->IsValid()) << std::endl;
                     Aion::TaskSystem::PostToMainThread([this, grassImage, grassSkyPath]() {
                         std::cout << "[StartupLoading Main] PostToMainThread callback executing for Grassland skybox." << std::endl;
@@ -269,7 +269,7 @@ namespace BlockJumper
 
                 // Async decode of secondary Snow skybox in background (optional resource)
                 Aion::TaskSystem::Run([this, snowSkyPath]() {
-                    auto snowImage = Aion::Image::Load(snowSkyPath, true, false);
+                    auto snowImage = GameScene::LoadLinearizedSkyboxImage(snowSkyPath);
                     Aion::TaskSystem::PostToMainThread([this, snowImage]() {
                         if (snowImage && snowImage->IsValid())
                         {
@@ -288,7 +288,7 @@ namespace BlockJumper
                     {
                         GetRenderer()->SetEnvironmentMap(m_grassEnvMap);
                         GetRenderer()->SetShowSkybox(true);
-                        GetRenderer()->SetIBLEnabled(true);
+                        GetRenderer()->SetIBLEnabled(false);
                     }
 
                     m_loadingProgress = 0.50f;

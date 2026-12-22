@@ -23,6 +23,7 @@ namespace Aion
 {
     class Model;
     class AudioClip;
+    class Image;
 }
 
 namespace BlockJumper
@@ -45,6 +46,13 @@ namespace BlockJumper
                 *m_aliveToken = false;
             }
         }
+
+        /**
+         * @brief Loads an equirectangular skybox image with upright orientation (flipVertically=true)
+         * and converts 8-bit sRGB pixels into linear float radiance so EnvironmentMap::CreateFromImage
+         * avoids double-gamma bleaching under HDR + OutputColorSpace::SRGB post-processing.
+         */
+        static std::shared_ptr<Aion::Image> LoadLinearizedSkyboxImage(const std::string& filepath);
 
         /**
          * @brief Builds and populates the scene with player, multi-directional platforms, and isometric camera.

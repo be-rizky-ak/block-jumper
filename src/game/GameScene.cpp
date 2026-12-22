@@ -2,8 +2,10 @@
 #include "ResourcePath.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
+#include <mutex>
 #include <utility>
 
 #include "Aion/Assets/AssetManager.h"
@@ -31,7 +33,88 @@ namespace BlockJumper
         {
             return a + (b - a) * t;
         }
+        const float* GetSRGBByteToLinearLUT()
+        {
+            static const auto kLut = []() {
+                std::array<float, 256> table{};
+                for (int i = 0; i < 256; ++i)
+                {
+                    const float s = static_cast<float>(i) / 255.0f;
+                    table[static_cast<size_t>(i)] = (s <= 0.04045f)
+                        ? (s / 12.92f)
+                        : std::pow((s + 0.055f) / 1.055f, 2.4f);
+                }
+                return table;
+            }();
+            return kLut.data();
+        }
     } // namespace
+    std::shared_ptr<Aion::Image> GameScene::LoadLinearizedSkyboxImage(const std::string& filepath)
+    {
+        // Match EnvironmentMap::InitFromEquirectangular's stbi_set_flip_vertically_on_load(true)
+        // so the sky dome is upright (clean lower hemisphere under the downward isometric camera).
+        // Serialize Image::Load calls because Aion::Image::Load toggles stb_image's global
+        // stbi_set_flip_vertically_on_load state, which otherwise races when Grassland and Snow
+        // skyboxes decode concurrently on TaskSystem worker threads.
+        std::shared_ptr<Aion::Image> srcImage;
+        {
+            static std::mutex s_imageLoadMutex;
+            std::lock_guard<std::mutex> lock(s_imageLoadMutex);
+            srcImage = Aion::Image::Load(filepath, false, true);
+        }
+        if (!srcImage || !srcImage->IsValid())
+        {
+            return nullptr;
+        }
+        if (srcImage->IsHDR())
+        {
+            return srcImage;
+        }
+
+        const int width = srcImage->GetWidth();
+        const int height = srcImage->GetHeight();
+        const int channels = srcImage->GetChannels();
+        const uint8_t* srcBytes = srcImage->GetData8();
+        if (!srcBytes || width <= 0 || height <= 0 || channels < 3)
+        {
+            return srcImage;
+        }
+
+        // AionSDK 2.0.1 EnvironmentMap::InitFromImage uploads 8-bit images as linear RGBA8/RGB8,
+        // which causes double-gamma bleaching when tonemap.frag applies LinearToSRGB().
+        // Convert 8-bit sRGB RGB channels to linear float so EnvironmentMap uploads true linear radiance.
+        const float* lut = GetSRGBByteToLinearLUT();
+        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+        std::vector<float> linearData(pixelCount * static_cast<size_t>(channels));
+
+        if (channels == 3)
+        {
+            for (size_t i = 0; i < pixelCount; ++i)
+            {
+                const size_t idx = i * 3;
+                linearData[idx + 0] = lut[srcBytes[idx + 0]];
+                linearData[idx + 1] = lut[srcBytes[idx + 1]];
+                linearData[idx + 2] = lut[srcBytes[idx + 2]];
+            }
+        }
+        else
+        {
+            for (size_t i = 0; i < pixelCount; ++i)
+            {
+                const size_t idx = i * static_cast<size_t>(channels);
+                linearData[idx + 0] = lut[srcBytes[idx + 0]];
+                linearData[idx + 1] = lut[srcBytes[idx + 1]];
+                linearData[idx + 2] = lut[srcBytes[idx + 2]];
+                for (int c = 3; c < channels; ++c)
+                {
+                    linearData[idx + static_cast<size_t>(c)] = static_cast<float>(srcBytes[idx + static_cast<size_t>(c)]) / 255.0f;
+                }
+            }
+        }
+
+        return std::make_shared<Aion::Image>(width, height, channels, linearData.data());
+    }
+
     void GameScene::Setup(Aion::Scene* scene, const GameConfig& config, float aspectRatio, Aion::Renderer* renderer)
     {
         SetupWithPreloaded(scene, config, aspectRatio, renderer, nullptr, nullptr, nullptr, true);
@@ -78,7 +161,15 @@ namespace BlockJumper
             else
             {
                 std::string grassSkyPath = ResolveAsset(m_config.Rendering.GrassSkyboxPath);
-                m_grassEnvMap = Aion::EnvironmentMap::CreateFromEquirectangular(grassSkyPath);
+                auto grassImage = LoadLinearizedSkyboxImage(grassSkyPath);
+                if (grassImage && grassImage->IsValid())
+                {
+                    m_grassEnvMap = Aion::EnvironmentMap::CreateFromImage(grassImage);
+                }
+                else
+                {
+                    m_grassEnvMap = Aion::EnvironmentMap::CreateFromEquirectangular(grassSkyPath);
+                }
             }
 
             if (snowEnvMap)
@@ -91,8 +182,8 @@ namespace BlockJumper
                 auto aliveToken = m_aliveToken;
                 // Asynchronously decode secondary skybox on TaskSystem worker thread
                 Aion::TaskSystem::Run([this, aliveToken, snowSkyPath]() {
-                    std::cout << "[GameScene] Decoding Snow skybox (4096x2048) asynchronously on TaskSystem worker thread..." << std::endl;
-                    auto snowImage = Aion::Image::Load(snowSkyPath, true, false);
+                    std::cout << "[GameScene] Decoding linearized Snow skybox (4096x2048) asynchronously on TaskSystem worker thread..." << std::endl;
+                    auto snowImage = LoadLinearizedSkyboxImage(snowSkyPath);
                     Aion::TaskSystem::PostToMainThread([this, aliveToken, snowSkyPath, snowImage]() {
                         if (!aliveToken || !*aliveToken || !m_renderer)
                         {
@@ -117,7 +208,9 @@ namespace BlockJumper
             {
                 m_renderer->SetEnvironmentMap(m_grassEnvMap);
                 m_renderer->SetShowSkybox(true);
-                m_renderer->SetIBLEnabled(true);
+                // Keep IBL disabled on AionSDK 2.0.1: standard.frag replaces u_AmbientColor with
+                // unscaled 1.0x sky irradiance when u_UseIBL != 0, washing out 3-tone isometric contrast.
+                m_renderer->SetIBLEnabled(false);
                 m_currentSkyboxTheme = SkyboxTheme::Grassland;
                 m_activeCubemapTheme = SkyboxTheme::Grassland;
                 m_skyboxBlend = 0.0f;
@@ -125,7 +218,7 @@ namespace BlockJumper
                 ApplyEnvironmentBlendState();
                 std::cout << "[GameScene] Initialized persistent Grassland/Forest skybox (skybox-day.png)." << std::endl;
                 std::cout << "[Diagnostics] GPU Texture ID: " << m_grassEnvMap->GetEnvironmentCubemap()
-                          << " | Skybox rendering enabled (ShowSkybox=true, IBL=true)." << std::endl;
+                          << " | Skybox rendering enabled (ShowSkybox=true, IBL=false)." << std::endl;
             }
             else
             {
@@ -164,14 +257,15 @@ namespace BlockJumper
 
         if (charModel)
         {
-            // Tune character material properties for clean visual readability and contrast
+            // Preserve natural PBR albedo contrast on the character under linear HDR + ACES + SRGB
+            // (avoiding linear emissive lift that gamma-encodes into a pale gray veil over dark features)
             for (const auto& mat : charModel->GetMaterials())
             {
                 if (mat)
                 {
-                    mat->BaseColor = Aion::Vector4(1.22f, 1.22f, 1.22f, 1.0f);
-                    mat->RoughnessFactor = 0.50f;
-                    mat->EmissiveFactor = Aion::Vector3(0.08f, 0.08f, 0.08f);
+                    mat->BaseColor = Aion::Vector4(1.0f, 1.0f, 1.0f, 1.0f);
+                    mat->RoughnessFactor = 0.55f;
+                    mat->EmissiveFactor = Aion::Vector3(0.0f, 0.0f, 0.0f);
                 }
             }
 

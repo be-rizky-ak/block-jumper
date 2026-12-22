@@ -163,16 +163,19 @@ namespace BlockJumper
      */
     struct RenderingConfig
     {
-        // Grassland (Stages 1-3) directional sunlight & ambient illumination
+        // Grassland (Stages 1-3) directional sunlight & linear-space ambient illumination
+        // Tuned for HDR + ACES + OutputColorSpace::SRGB so shadowed faces preserve crisp 3-tone
+        // isometric contrast without lifting shadows into washed-out mid-grays.
         Aion::Vector3 LightDirection{0.55f, 0.80f, 0.25f};
-        Aion::Vector3 LightColor{2.2f, 2.15f, 2.05f};
-        Aion::Vector3 AmbientColor{0.28f, 0.29f, 0.34f};
+        Aion::Vector3 LightColor{2.35f, 2.25f, 2.08f};
+        Aion::Vector3 AmbientColor{0.085f, 0.095f, 0.125f};
 
         // Snow / Alpine Morning (Stages 4-10) synchronized lighting targets
         // Preserves 3-tone isometric face contrast invariants (dotTop > 0.70, dotX > 0.40, 0.15 < dotZ < dotX)
+        // and cooler blue channel balance relative to Grassland (SnowLightColor.z > LightColor.z, SnowAmbientColor.z > AmbientColor.z).
         Aion::Vector3 SnowLightDirection{0.52f, 0.78f, 0.30f};
-        Aion::Vector3 SnowLightColor{2.10f, 2.22f, 2.38f};
-        Aion::Vector3 SnowAmbientColor{0.31f, 0.35f, 0.43f};
+        Aion::Vector3 SnowLightColor{2.15f, 2.25f, 2.42f};
+        Aion::Vector3 SnowAmbientColor{0.105f, 0.125f, 0.175f};
 
         // Smooth crossfade duration (seconds) between Grassland and Snow skybox & lighting
         float SkyboxTransitionDuration = 1.80f;
@@ -187,13 +190,15 @@ namespace BlockJumper
         // SSAO is intentionally disabled: stylized flat-shaded Kenney blocks rely on crisp 3-tone
         // face contrast without muddy step-edge contact darkening, and omitting SSAO avoids extra
         // depth/normal blur passes on WebGL2 and integrated GPUs.
+        // BloomThreshold + SoftKnee are set above diffuse sky/snow luminance (>1.6 linear) so Bloom
+        // accents bright specular highlights and VFX without veiling the scene in white haze.
         bool EnablePostProcessing = true;
         bool PreferHDR = true;
-        float Exposure = 0.98f;
+        float Exposure = 0.95f;
         bool EnableBloom = true;
-        float BloomThreshold = 1.25f;
-        float BloomSoftKnee = 0.45f;
-        float BloomIntensity = 0.06f;
+        float BloomThreshold = 1.85f;
+        float BloomSoftKnee = 0.25f;
+        float BloomIntensity = 0.035f;
         float BloomFilterRadius = 0.85f;
         uint32_t BloomMaxMipLevels = 5;
         bool EnableSSAO = false;
